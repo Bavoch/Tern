@@ -1,0 +1,53 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Check shared importer
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install PyYAML==6.0.1
+          .venv/bin/python -m unittest discover -s Support
+      - name: Verify Mihomo
+        run: |
+          curl -fsSL --retry 3 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz
+          echo '82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7  mihomo.gz' | shasum -a 256 -c -
+          gunzip mihomo.gz
+          chmod +x mihomo
+      - name: Check native code and run tests
+        run: |
+          clang -Wall -Wextra -Werror -fsyntax-only -IPortCheck/include PortCheck/*.c Guard/main.c
+          bash -n Support/build-app.sh
+          swift test -c release -Xswiftc -warnings-as-errors
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify Mihomo
+        run: |
+          Invoke-WebRequest https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-v1-v1.19.35.zip -OutFile core.zip
+          if ((Get-FileHash core.zip).Hash -ne '41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962') {
+            throw 'Mihomo archive checksum mismatch'
+          }
+          Expand-Archive core.zip -DestinationPath core
+          Get-ChildItem core -Filter '*.exe' -Recurse | Move-Item -Destination mihomo.exe
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --release -- --test-threads=1
