@@ -419,7 +419,7 @@ unsafe fn run_bridge(
         if child.try_wait().ok()?.is_some() {
             return None;
         }
-        if notify.is_some() || ticks % 10 == 0 {
+        if notify.is_some() || ticks.is_multiple_of(10) {
             if adapter()
                 && routed()
                 && port_listener(pid, port)

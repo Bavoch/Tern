@@ -19,9 +19,15 @@ impl Catalog {
         let g = Paint(dc, scale, None);
         let mut tabs = vec![("全部".to_owned(), 49)];
         // Match the unique controller names before the visible list is sorted.
-        let icons = all.iter().skip(1).cloned().zip(list.iter().flat_map(|s| {
-            std::iter::repeat(s.icon.unwrap_or_default()).take(s.nodes.len())
-        })).collect();
+        let icons = all
+            .iter()
+            .skip(1)
+            .cloned()
+            .zip(
+                list.iter()
+                    .flat_map(|s| std::iter::repeat_n(s.icon.unwrap_or_default(), s.nodes.len())),
+            )
+            .collect();
         for (i, s) in list.iter().enumerate() {
             let name = if s.name.contains("://") || s.name.contains("token=") {
                 format!("订阅 {}", i + 1)
@@ -131,13 +137,16 @@ impl App {
             }
             let inset = if i == 0 { 0 } else { ICON_SPACE };
             if i > 0 {
-                g.source_icon(self.sub.list[i - 1].icon.unwrap_or_default(), x + PAD + 7, 64, 14);
+                g.source_icon(
+                    self.sub.list[i - 1].icon.unwrap_or_default(),
+                    x + PAD + 7,
+                    64,
+                    14,
+                );
             }
             g.label(
                 &cat.tabs[i].0,
-                x + PAD + inset,
-                64,
-                width - 2 * PAD + 2 - inset,
+                (x + PAD + inset, 64, width - 2 * PAD + 2 - inset),
                 13,
                 active,
                 if active || hover { INK } else { GRAY },

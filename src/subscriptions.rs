@@ -58,8 +58,8 @@ pub fn load() -> Result<Vec<Source>, String> {
         return Ok(vec![]);
     }
     let mut bytes = fs::read(&db).map_err(|_| "无法读取订阅")?;
-    let mut list: Vec<Source> = serde_json::from_slice(&protect(&mut bytes, false)?)
-        .map_err(|_| "订阅数据损坏")?;
+    let mut list: Vec<Source> =
+        serde_json::from_slice(&protect(&mut bytes, false)?).map_err(|_| "订阅数据损坏")?;
     // Older releases imported nodes.json as an addressless subscription.
     let before = list.len();
     list.retain(|source| !source.url.trim().is_empty());
@@ -118,7 +118,9 @@ fn commit(old: &[Source], new: &[Source]) -> Result<Vec<String>, String> {
     let (_, prev) = configuration(old);
     let (names, next) = configuration(new);
     if prev == next {
-        return fs::rename(path, dir.join("subscriptions.dat")).map(|_| names).map_err(|_| "无法保存订阅".into());
+        return fs::rename(path, dir.join("subscriptions.dat"))
+            .map(|_| names)
+            .map_err(|_| "无法保存订阅".into());
     }
     let apply = |s: &str| {
         api(
@@ -150,6 +152,8 @@ fn commit(old: &[Source], new: &[Source]) -> Result<Vec<String>, String> {
     restore();
     Ok(names)
 }
+type UpdateResult = Result<(Vec<Source>, Vec<String>), String>;
+
 pub struct Manager {
     pub list: Vec<Source>,
     pub offset: usize,
@@ -160,7 +164,7 @@ pub struct Manager {
     pub note: String,
     pub failure: bool,
     pub confirm: bool,
-    pub result: Option<Result<(Vec<Source>, Vec<String>), String>>,
+    pub result: Option<UpdateResult>,
 }
 impl Manager {
     pub fn new(list: Vec<Source>) -> Self {
@@ -208,9 +212,11 @@ impl Manager {
                         if name.is_empty() {
                             return Err("请输入订阅名称".into());
                         }
-                        if list.iter().enumerate().any(|(j, s)| {
-                            j != i && (s.name == name || s.url == url)
-                        }) {
+                        if list
+                            .iter()
+                            .enumerate()
+                            .any(|(j, s)| j != i && (s.name == name || s.url == url))
+                        {
                             return Err("订阅名称或地址已存在".into());
                         }
                         let mut item = list.get(i).cloned().unwrap_or_default();
@@ -238,7 +244,7 @@ impl Manager {
                     a.sub.list[i].retry = now() + 1800;
                 }
             }
-            a.sub.result = Some(result.map(|names| (list,names)));
+            a.sub.result = Some(result.map(|names| (list, names)));
             drop(a);
             unsafe {
                 PostMessageW(win as _, UPDATED, 0, 0);

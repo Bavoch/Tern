@@ -209,16 +209,16 @@ pub unsafe fn paint(a: &App, g: &Paint) {
     let h = a.hover;
     let note = if sub.failure { 0xff857b } else { GRAY };
     if a.page == Page::Subscriptions {
-        g.label("订阅管理", 150, 24, 110, 15, true, INK, false);
+        g.label("订阅管理", (150, 24, 110), 15, true, INK, false);
         g.card(12, 48, 336, 40, h == 21);
         g.icon('\u{E710}', 35, 68, 15, INK);
-        g.label("添加订阅", 54, 68, 180, 14, false, INK, false);
+        g.label("添加订阅", (54, 68, 180), 14, false, INK, false);
         for (i, s) in sub.list.iter().skip(sub.offset).take(VISIBLE).enumerate() {
             let y = 121 + i as i32 * 56;
             let id = 30 + i as i32 * 2;
             g.card(12, y - 25, 336, 50, h == id);
             g.source_icon(s.icon.unwrap_or_default(), 35, y, 18);
-            g.label(&s.name, 55, y - 10, 207, 14, false, INK, false);
+            g.label(&s.name, (55, y - 10, 207), 14, false, INK, false);
             let info = if s.retry > now() {
                 "更新失败".into()
             } else {
@@ -231,9 +231,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             };
             g.label(
                 &format!("{} 个节点 · {info} · {mode}", s.nodes.len()),
-                55,
-                y + 11,
-                210,
+                (55, y + 11, 210),
                 12,
                 false,
                 GRAY,
@@ -248,19 +246,13 @@ pub unsafe fn paint(a: &App, g: &Paint) {
                 316,
                 y,
                 16,
-                if sub.working {
-                    MUTED
-                } else {
-                    INK
-                },
+                if sub.working { MUTED } else { INK },
             );
         }
         if sub.list.is_empty() {
             g.label(
                 "添加订阅后即可选择节点",
-                104,
-                123,
-                238,
+                (104, 123, 238),
                 13,
                 false,
                 GRAY,
@@ -278,7 +270,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
         } else {
             &sub.note
         };
-        g.label(status, 20, HEIGHT - 20, 324, 12, false, note, false);
+        g.label(status, (20, HEIGHT - 20, 324), 12, false, note, false);
     } else {
         let editing = sub.index < sub.list.len();
         g.label(
@@ -287,9 +279,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             } else {
                 "添加订阅"
             },
-            150,
-            24,
-            110,
+            (150, 24, 110),
             15,
             true,
             INK,
@@ -301,19 +291,19 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             } else {
                 "订阅地址 · HTTPS"
             };
-            g.label(label, 18, top - 16, 311, 13, false, GRAY, false);
+            g.label(label, (18, top - 16, 311), 13, false, GRAY, false);
             g.card(12, top, 336, FIELD_HEIGHT, false)
         }
         g.card(12, 185, 336, 46, h == 22);
-        g.label("自动更新", 24, 208, 120, 14, false, INK, false);
+        g.label("自动更新", (24, 208, 120), 14, false, INK, false);
         let mode = if sub.hours == 0 {
             "关闭".into()
         } else {
             format!("每 {} 小时", sub.hours)
         };
-        g.label(&mode, 160, 208, 143, 13, false, GRAY, true);
+        g.label(&mode, (160, 208, 143), 13, false, GRAY, true);
         g.icon('\u{E895}', 322, 208, 14, GRAY);
-        g.label("订阅图标", 18, 255, 160, 13, false, GRAY, false);
+        g.label("订阅图标", (18, 255, 160), 13, false, GRAY, false);
         for (i, &(_, color)) in ICONS.iter().enumerate() {
             let x = 40 + (i as i32 % 6) * 56;
             let y = ICON_TOP + 24 + (i as i32 / 6) * 48;
@@ -334,9 +324,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
         };
         g.label(
             status,
-            18,
-            398,
-            326,
+            (18, 398, 326),
             12,
             false,
             if sub.confirm { 0xff857b } else { note },
@@ -352,9 +340,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
                 } else {
                     "删除订阅"
                 },
-                22,
-                ACTION_Y,
-                110,
+                (22, ACTION_Y, 110),
                 13,
                 false,
                 0xff857b,
@@ -375,9 +361,7 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             } else {
                 "保存"
             },
-            if sub.working { 267 } else { 281 },
-            ACTION_Y,
-            78,
+            (if sub.working { 267 } else { 281 }, ACTION_Y, 78),
             13,
             true,
             0x181818,
@@ -486,7 +470,7 @@ pub unsafe fn finish(w: HWND) {
             a.sub.note = e;
             a.sub.failure = true;
         }
-        Ok((list,names)) => {
+        Ok((list, names)) => {
             let changed = a.sub.list.len() != list.len();
             let scope = a
                 .catalog

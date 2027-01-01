@@ -57,7 +57,11 @@ fn configuration(list: &[Source]) -> (Vec<String>, String) {
         b.iter().map(|x| format!("{x:02x}")).collect()
     });
     make_config(
-        list, ports::active(), &ports::address(ports::controller()), key, controller::pipe(),
+        list,
+        ports::active(),
+        &ports::address(ports::controller()),
+        key,
+        controller::pipe(),
     )
 }
 fn core(list: &[Source]) -> Result<(Child, Vec<String>), String> {
@@ -553,8 +557,7 @@ fn worker(rx: Receiver<String>, window: isize) {
         } else {
             None
         };
-        let snapshot = read_json::<Snapshot>("GET", "/proxies", "")
-            .filter(|s| !s.is_empty());
+        let snapshot = read_json::<Snapshot>("GET", "/proxies", "").filter(|s| !s.is_empty());
         let mut a = UI.get().unwrap().lock().unwrap();
         let Some(state) = snapshot else {
             // A transient controller failure does not invalidate earlier measurements.
@@ -593,8 +596,7 @@ fn worker(rx: Receiver<String>, window: isize) {
             a.wheel = 0;
             a.delay.clear();
         }
-        if (changed || finished) && a.page == Page::Nodes && !state.is_empty() && !a.busy()
-        {
+        if (changed || finished) && a.page == Page::Nodes && !state.is_empty() && !a.busy() {
             rank_nodes(&mut a.names, &state);
         }
         if changed {
@@ -708,11 +710,12 @@ impl Drop for Frame {
         }
     }
 }
+type FontKey = (i32, bool, u8);
 thread_local! {
- static FRAME:std::cell::RefCell<Option<Frame>>=const{std::cell::RefCell::new(None)};
- static FONTS:std::cell::RefCell<Vec<((i32,bool,u8),HFONT)>>=const{std::cell::RefCell::new(Vec::new())};
+    static FRAME: std::cell::RefCell<Option<Frame>> = const { std::cell::RefCell::new(None) };
+    static FONTS: std::cell::RefCell<Vec<(FontKey, HFONT)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-fn cached_font(key: (i32, bool, u8), create: impl FnOnce() -> HFONT) -> HFONT {
+fn cached_font(key: FontKey, create: impl FnOnce() -> HFONT) -> HFONT {
     FONTS.with_borrow_mut(|fonts| {
         if let Some((_, f)) = fonts.iter().find(|(k, _)| *k == key) {
             return *f;
@@ -936,18 +939,42 @@ impl Paint<'_> {
         path(&[(-4., -7.5), (4., -7.5)]);
         path(&[(-6., -4.5), (6., -4.5)]);
         path(&[
-            (-6., -1.5), (6., -1.5), (7.4, -0.9), (8., 0.5),
-            (8., 5.), (7.4, 6.4), (6., 7.), (-6., 7.),
-            (-7.4, 6.4), (-8., 5.), (-8., 0.5), (-7.4, -0.9), (-6., -1.5),
+            (-6., -1.5),
+            (6., -1.5),
+            (7.4, -0.9),
+            (8., 0.5),
+            (8., 5.),
+            (7.4, 6.4),
+            (6., 7.),
+            (-6., 7.),
+            (-7.4, 6.4),
+            (-8., 5.),
+            (-8., 0.5),
+            (-7.4, -0.9),
+            (-6., -1.5),
         ]);
         path(&[(-4., 2.75), (0., 2.75)]);
     }
     unsafe fn enhanced_icon(&self, x: i32, y: i32) {
-        self.settings_path(x, y, &[
-            (0., -8.5), (7.5, -5.5), (7.5, -0.5), (7., 2.), (5.5, 4.5),
-            (3., 6.8), (0., 8.5), (-3., 6.8), (-5.5, 4.5), (-7., 2.),
-            (-7.5, -0.5), (-7.5, -5.5), (0., -8.5),
-        ]);
+        self.settings_path(
+            x,
+            y,
+            &[
+                (0., -8.5),
+                (7.5, -5.5),
+                (7.5, -0.5),
+                (7., 2.),
+                (5.5, 4.5),
+                (3., 6.8),
+                (0., 8.5),
+                (-3., 6.8),
+                (-5.5, 4.5),
+                (-7., 2.),
+                (-7.5, -0.5),
+                (-7.5, -5.5),
+                (0., -8.5),
+            ],
+        );
         self.settings_path(x, y, &[(1., -4.5), (-2.5, 0.), (2.5, 0.), (-1., 4.)]);
     }
     unsafe fn rate_icon(&self, x: i32, y: i32, down: bool, color: u32) {
@@ -973,7 +1000,11 @@ impl Paint<'_> {
         let (start, sweep, cy) = if busy {
             static CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
             let elapsed = CLOCK.get_or_init(std::time::Instant::now).elapsed();
-            (TAU * (elapsed.as_millis() % 800) as f32 / 800., TAU * 0.75, y)
+            (
+                TAU * (elapsed.as_millis() % 800) as f32 / 800.,
+                TAU * 0.75,
+                y,
+            )
         } else {
             (TAU * 0.4, TAU * 0.7, y + 1)
         };
@@ -1040,9 +1071,7 @@ impl Paint<'_> {
     unsafe fn label(
         &self,
         s: &str,
-        x: i32,
-        y: i32,
-        w: i32,
+        (x, y, w): (i32, i32, i32),
         size: i32,
         bold: bool,
         c: u32,
@@ -1185,16 +1214,16 @@ impl App {
             self.delay.clone()
         };
         let delay_width = g.label_width(&delay, 14, true).min(78);
-        let name_width = g.label_width(name, 14, false).min(294 - 59 - 10 - delay_width - 20);
+        let name_width = g
+            .label_width(name, 14, false)
+            .min(294 - 59 - 10 - delay_width - 20);
         let delay_x = 59 + name_width + 10;
         let button_x = delay_x + delay_width + 20;
         self.speed_positions.set((delay_x, button_x));
-        g.label(name, 59, 79, name_width, 14, false, INK, false);
+        g.label(name, (59, 79, name_width), 14, false, INK, false);
         g.label(
             &delay,
-            delay_x,
-            79,
-            delay_width,
+            (delay_x, 79, delay_width),
             14,
             true,
             if delay == "超时" { 0xffaa80 } else { INK },
@@ -1210,10 +1239,10 @@ impl App {
         ] {
             g.card(x, 118, 164, 56, false);
             g.rate_icon(x + 22, 135, down, color);
-            g.label(label, x + 36, 135, 92, 12, false, GRAY, false);
+            g.label(label, (x + 36, 135, 92), 12, false, GRAY, false);
             let (num, unit) = value.split_once(' ').unwrap_or((value, ""));
-            g.label(num, x + 15, 157, 86, 17, true, INK, false);
-            g.label(unit, x + 94, 157, 54, 12, false, GRAY, true);
+            g.label(num, (x + 15, 157, 86), 17, true, INK, false);
+            g.label(unit, (x + 94, 157, 54), 12, false, GRAY, true);
         }
     }
     unsafe fn paint_switch(&self, g: &Paint, on: bool) {
@@ -1226,9 +1255,7 @@ impl App {
             } else {
                 "开启代理"
             },
-            56,
-            SWITCH_Y,
-            164,
+            (56, SWITCH_Y, 164),
             14,
             false,
             INK,
@@ -1265,9 +1292,11 @@ impl App {
     }
     fn spinner(&self) -> Option<(i32, i32, u32, RECT)> {
         let (x, y, bg) = match self.page {
-            Page::Home if self.testing || self.busy() => {
-                (self.speed_positions.get().1, 79, if self.hover == 2 { 0x303030 } else { 0x232323 })
-            }
+            Page::Home if self.testing || self.busy() => (
+                self.speed_positions.get().1,
+                79,
+                if self.hover == 2 { 0x303030 } else { 0x232323 },
+            ),
             Page::Nodes if self.busy() => (296, 24, BG),
             _ => return None,
         };
@@ -1282,8 +1311,10 @@ impl App {
     }
     unsafe fn paint_dirty(&self, g: &Paint, dirty: RECT) {
         if let Some((x, y, bg, area)) = self.spinner() {
-            if dirty.left >= area.left && dirty.top >= area.top
-                && dirty.right <= area.right && dirty.bottom <= area.bottom
+            if dirty.left >= area.left
+                && dirty.top >= area.top
+                && dirty.right <= area.right
+                && dirty.bottom <= area.bottom
             {
                 g.rect(x - 11, y - 11, 22, 22, 0, bg);
                 return g.speed_button(x, y, false, true, false);
@@ -1323,7 +1354,7 @@ impl App {
                 g.surface(10, 8, 66, 32, false)
             }
             g.mark(24, 24, -1, GRAY);
-            g.label("返回", 37, 24, 42, 13, false, GRAY, false);
+            g.label("返回", (37, 24, 42), 13, false, GRAY, false);
             if matches!(self.page, Page::Editor | Page::Subscriptions) {
                 sui::paint(self, g);
                 return;
@@ -1331,27 +1362,23 @@ impl App {
             if self.page == Page::Settings {
                 g.card(12, 120, 336, 52, h == 20);
                 g.subscriptions_icon(36, 146);
-                g.label("订阅管理", 56, 146, 152, 14, false, INK, false);
+                g.label("订阅管理", (56, 146, 152), 14, false, INK, false);
                 g.label(
                     &format!("{} 条", self.sub.list.len()),
-                    214,
-                    146,
-                    89,
+                    (214, 146, 89),
                     13,
                     false,
                     GRAY,
                     true,
                 );
                 g.mark(326, 146, 1, GRAY);
-                g.label("设置", 165, 24, 80, 15, true, INK, false);
+                g.label("设置", (165, 24, 80), 15, true, INK, false);
                 g.card(12, 48, 336, 64, h == 5);
                 g.startup_icon(36, 80);
-                g.label("开机自启动", 56, 69, 180, 14, false, INK, false);
+                g.label("开机自启动", (56, 69, 180), 14, false, INK, false);
                 g.label(
                     "登录后自动启动到系统托盘",
-                    56,
-                    91,
-                    224,
+                    (56, 91, 224),
                     12,
                     false,
                     GRAY,
@@ -1359,12 +1386,10 @@ impl App {
                 );
                 g.card(12, 180, 336, 64, h == 6);
                 g.enhanced_icon(36, 212);
-                g.label("增强模式", 56, 201, 180, 14, false, INK, false);
+                g.label("增强模式", (56, 201, 180), 14, false, INK, false);
                 g.label(
                     "让更多应用和游戏使用代理",
-                    56,
-                    223,
-                    224,
+                    (56, 223, 224),
                     12,
                     false,
                     GRAY,
@@ -1372,15 +1397,13 @@ impl App {
                 );
                 g.switch(212, self.enhanced);
                 if self.changing {
-                    g.label("正在切换，请稍候…", 22, 266, 316, 12, false, GRAY, false);
+                    g.label("正在切换，请稍候…", (22, 266, 316), 12, false, GRAY, false);
                 } else if !self.err.is_empty() {
-                    g.label(&self.err, 22, 266, 316, 12, false, 0xff6058, false);
+                    g.label(&self.err, (22, 266, 316), 12, false, 0xff6058, false);
                 } else if !self.enhanced {
                     g.label(
                         "首次开启需要 Windows 管理员授权",
-                        22,
-                        266,
-                        316,
+                        (22, 266, 316),
                         12,
                         false,
                         MUTED,
@@ -1389,25 +1412,23 @@ impl App {
                 } else if on && !self.tunnel {
                     g.label(
                         "当前使用普通模式，重新连接时重试",
-                        22,
-                        266,
-                        316,
+                        (22, 266, 316),
                         12,
                         false,
                         MUTED,
                         false,
                     );
                 } else if !on {
-                    g.label("下次连接时生效", 22, 266, 316, 12, false, MUTED, false);
+                    g.label("下次连接时生效", (22, 266, 316), 12, false, MUTED, false);
                 }
                 match startup_enabled() {
                     Ok(v) => g.switch(80, v),
-                    Err(()) => g.label("无法读取", 247, 80, 85, 13, false, GRAY, true),
+                    Err(()) => g.label("无法读取", (247, 80, 85), 13, false, GRAY, true),
                 }
                 return;
             }
             self.paint_tabs(g);
-            g.label("选择节点", 148, 24, 100, 15, true, INK, false);
+            g.label("选择节点", (148, 24, 100), 15, true, INK, false);
             g.speed_button(296, 24, h == 8, self.busy(), self.batch == Batch::Failed);
             for i in 0..self.rows {
                 let Some(n) = self.row_name(i) else { break };
@@ -1437,7 +1458,7 @@ impl App {
                 } else {
                     42
                 };
-                g.label(title, text_x, y, 248 - text_x, 14, false, INK, false);
+                g.label(title, (text_x, y, 248 - text_x), 14, false, INK, false);
                 let node = if is_auto { self.state.selected(n) } else { n };
                 let color = match latency(&self.state, node) {
                     Some(0) => 0xff453a,
@@ -1453,9 +1474,7 @@ impl App {
                 };
                 g.label(
                     &d,
-                    250,
-                    y,
-                    73,
+                    (250, y, 73),
                     13,
                     false,
                     if d == "超时" { MUTED } else { GRAY },
@@ -1473,7 +1492,7 @@ impl App {
         }
 
         let title_x = if g.title_icon() { 52 } else { 20 };
-        g.label("Tern", title_x, 24, 112 - title_x, 17, true, INK, false);
+        g.label("Tern", (title_x, 24, 112 - title_x), 17, true, INK, false);
         if h == 9 {
             g.surface(280, 8, 32, 32, false)
         }
@@ -1488,9 +1507,7 @@ impl App {
             } else {
                 &self.err
             },
-            20,
-            FOOTER_Y,
-            254,
+            (20, FOOTER_Y, 254),
             12,
             false,
             if self.err.is_empty() { MUTED } else { 0xff6058 },
@@ -1501,7 +1518,7 @@ impl App {
         }
         let fg = if h == 7 { INK } else { GRAY };
         g.icon('\u{E7E8}', 296, FOOTER_Y, 13, fg);
-        g.label("退出", 307, FOOTER_Y, 30, 12, false, fg, true);
+        g.label("退出", (307, FOOTER_Y, 30), 12, false, fg, true);
     }
 }
 
@@ -1639,7 +1656,11 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
             let mut a = ui.lock().unwrap();
             if a.check_delays && a.page == Page::Nodes && !a.busy() && a.ready() {
                 a.check_delays = false;
-                if a.names.iter().skip(1).any(|n| latency(&a.state, n).is_none()) {
+                if a.names
+                    .iter()
+                    .skip(1)
+                    .any(|n| latency(&a.state, n).is_none())
+                {
                     a.start_batch(w);
                     InvalidateRect(w, null(), 0);
                 }
