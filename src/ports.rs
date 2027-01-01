@@ -81,13 +81,7 @@ pub fn release(pid: u32) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct ChildGuard(Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use crate::test_core::TestCore;
     #[test]
     fn port_order() {
         let mut p = candidates();
@@ -105,31 +99,10 @@ mod tests {
         let third = temporary.local_addr().unwrap().port();
         let ctl = TcpListener::bind("127.0.0.1:0").unwrap();
         CONTROL.set(ctl.local_addr().unwrap().port()).unwrap();
-        let dir = std::env::current_dir()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("work/test-ports");
-        fs::create_dir_all(&dir).unwrap();
         let config = configuration(&[]).1;
         drop(ctl);
-        let mut guard = ChildGuard(
-            Command::new(std::env::current_dir().unwrap().join("mihomo.exe"))
-                .arg("-d")
-                .arg(&dir)
-                .args(["-f", "-"])
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        guard
-            .0
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(config.as_bytes())
-            .unwrap();
-        let pid = guard.0.id();
+        let guard = TestCore::start(&config, false);
+        let pid = guard.child.id();
         for _ in 0..100 {
             if api("GET", "/version", "").is_some() {
                 break;

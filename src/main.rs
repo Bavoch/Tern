@@ -5,6 +5,8 @@ mod ports;
 mod subscription_ui;
 mod subscriptions;
 mod tabs;
+#[cfg(test)]
+mod test_core;
 use serde_json::{json, Value};
 use std::{
     fs,

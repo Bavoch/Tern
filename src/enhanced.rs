@@ -683,12 +683,6 @@ mod tests {
     }
     #[test]
     fn validate_configs_offline() {
-        let dir = std::env::current_dir()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("work/config-check");
-        fs::create_dir_all(&dir).unwrap();
         let sample = Source {
             nodes: vec![
                 json!({"name":"Example","type":"socks5","server":"192.0.2.1","port":1080,"udp":true}),
@@ -700,16 +694,8 @@ mod tests {
             configuration(&[sample]).1,
             configuration(&[]).1,
         ] {
-            let mut c = Command::new(std::env::current_dir().unwrap().join("mihomo.exe"))
-                .arg("-t")
-                .arg("-d")
-                .arg(&dir)
-                .args(["-f", "-"])
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            c.stdin.take().unwrap().write_all(s.as_bytes()).unwrap();
-            assert!(c.wait().unwrap().success());
+            let mut core = crate::test_core::TestCore::start(&s, true);
+            assert!(core.child.wait().unwrap().success());
         }
     }
 }
@@ -717,22 +703,9 @@ mod tests {
 #[cfg(test)]
 mod loopback {
     use super::*;
+    use crate::test_core::TestCore;
     use std::net::UdpSocket;
-    struct Core(Child);
-    impl Drop for Core {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    fn launch(mut config: Value, label: &str) -> (Core, u16) {
-        let dir = std::env::current_dir()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("work")
-            .join(label);
-        fs::create_dir_all(&dir).unwrap();
+    fn launch(mut config: Value) -> (TestCore, u16) {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -742,22 +715,9 @@ mod loopback {
         config["tun"] = json!({"enable":false});
         config["dns"] = json!({"enable":false});
         config["log-level"] = json!("debug");
-        let mut c = Core(
-            Command::new(std::env::current_dir().unwrap().join("mihomo.exe"))
-                .arg("-d")
-                .arg(dir)
-                .args(["-f", "-"])
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        c.0.stdin
-            .take()
-            .unwrap()
-            .write_all(config.to_string().as_bytes())
-            .unwrap();
+        let c = TestCore::start(&config.to_string(), false);
         for _ in 0..100 {
-            if port_listener(c.0.id(), port) && socks_ready(port) {
+            if port_listener(c.child.id(), port) && socks_ready(port) {
                 std::thread::sleep(Duration::from_millis(500));
                 return (c, port);
             }
@@ -781,10 +741,10 @@ mod loopback {
     }
     #[test]
     fn tcp_udp() {
-        let (_main, local) = launch(json!({"rules":["MATCH,DIRECT"]}), "local-core");
+        let (_main, local) = launch(json!({"rules":["MATCH,DIRECT"]}));
         let mut cfg = bridge(ports::DEFAULT);
         cfg["proxies"][0]["port"] = json!(local);
-        let (_bridge, port) = launch(cfg, "test-bridge");
+        let (_bridge, port) = launch(cfg);
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let target = server.local_addr().unwrap().port();
         std::thread::spawn(move || {
