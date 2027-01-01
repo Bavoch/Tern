@@ -9,7 +9,11 @@ struct Snapshot {
     while let next = nodes[current]?["now"] as? String, visited.insert(current).inserted {
       current = next
     }
-    if nodes[current] != nil && !visited.contains(current) { actual = current }
+    if let node = nodes[current], !visited.contains(current),
+      current != "Route", current != "Auto", node["all"] as? [String] == nil
+    {
+      actual = current
+    }
     for (name, row) in nodes {
       if row["alive"] as? Bool == false {
         delays[name] = 0

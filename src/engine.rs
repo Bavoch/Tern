@@ -123,7 +123,12 @@ fn groups(config: &mut Value, list: &[Source], names: &[String]) {
 }
 
 pub fn latency(state: &Snapshot, name: &str) -> Option<u64> {
-    state.proxies.get(name)?.history
+    let node = state.proxies.get(name)?;
+    if node.alive == Some(false) {
+        Some(0)
+    } else {
+        node.history
+    }
 }
 
 pub fn rank_nodes(names: &mut [String], state: &Snapshot) {
@@ -142,6 +147,9 @@ pub fn rank_nodes(names: &mut [String], state: &Snapshot) {
 #[serde(default)]
 struct ProxyInfo {
     now: String,
+    alive: Option<bool>,
+    #[serde(rename = "all", deserialize_with = "has_members")]
+    group: bool,
     #[serde(deserialize_with = "latest")]
     history: Option<u64>,
 }
@@ -160,17 +168,24 @@ impl Snapshot {
     pub fn selected(&self, group: &str) -> &str {
         self.proxies.get(group).map_or("", |p| p.now.as_str())
     }
-    fn auto(&self) -> bool {
-        !self.selected(self.selected("Route")).is_empty()
-    }
+}
+
+// Group membership is already in the catalog. Avoid retaining a second copy.
+fn has_members<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    use serde::Deserialize;
+    Ok(Option::<serde::de::IgnoredAny>::deserialize(d)?.is_some())
 }
 
 pub fn actual(v: &Snapshot) -> &str {
-    let name = v.selected("Route");
-    if v.auto() {
-        v.selected(name)
-    } else {
-        name
+    // Tern builds Route -> node or Route -> automatic group -> node.
+    let selected = v.selected("Route");
+    let next = v.selected(selected);
+    let name = if next.is_empty() { selected } else { next };
+    match v.proxies.get(name) {
+        Some(node) if !node.group && node.now.is_empty() && !matches!(name, "Route" | "Auto") => {
+            name
+        }
+        _ => "",
     }
 }
 
@@ -320,6 +335,31 @@ mod tests {
         assert_eq!(names, ["Auto", "e", "a", "b", "c", "d"]);
         value["proxies"]["a"]["history"][0]["delay"] = json!(999);
         assert!(state == serde_json::from_value(value).unwrap());
+    }
+    #[test]
+    fn incomplete_route_has_no_actual_node() {
+        for proxies in [
+            json!({"Route":{"now":"missing"}}),
+            json!({"Route":{"now":"Auto"},"Auto":{}}),
+            json!({"Route":{"now":"group"},"group":{"all":["a"]}}),
+            json!({"Route":{"now":"Auto"},"Auto":{"now":"Route"}}),
+        ] {
+            let state = serde_json::from_value(json!({"proxies":proxies})).unwrap();
+            assert_eq!(actual(&state), "");
+        }
+    }
+    #[test]
+    fn failed_probe_overrides_stale_history() {
+        let state = serde_json::from_value(json!({"proxies":{
+            "Route":{"now":"a"}, "a":{"alive":false,"history":[{"delay":12}]},
+            "b":{"alive":true,"history":[{"delay":35}]}
+        }}))
+        .unwrap();
+        assert_eq!(actual(&state), "a");
+        assert_eq!(latency(&state, "a"), Some(0));
+        let mut names = ["Auto", "a", "b"].map(String::from);
+        rank_nodes(&mut names, &state);
+        assert_eq!(names, ["Auto", "b", "a"]);
     }
     #[test]
     fn disabled_due_and_retry() {

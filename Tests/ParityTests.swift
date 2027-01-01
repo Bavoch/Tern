@@ -69,6 +69,14 @@ final class ParityTests: XCTestCase {
         throw Failure("unexpected download")
       })
   }
+  func testIncompleteRouteHasNoActualNode() {
+    XCTAssertNil(Snapshot(["Route": [:]]).actual)
+    XCTAssertNil(Snapshot(["Route": ["now": "Auto"], "Auto": [:]]).actual)
+    XCTAssertNil(Snapshot(["Route": ["now": "group"], "group": ["all": ["a"]]]).actual)
+    XCTAssertNil(Snapshot(["Route": ["now": "missing"]]).actual)
+    XCTAssertEqual(Snapshot(["Route": ["now": "a"], "a": [:]]).actual, "a")
+  }
+
   func testProbe() {
     let state = Snapshot([
       "Route": ["now": "Auto"], "Auto": ["now": "a"], "a": ["history": [["delay": 17]]],
