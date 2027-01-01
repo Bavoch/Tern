@@ -63,6 +63,22 @@ if [[ ${1:-} == --preview ]]; then
   mkdir -p "$PWD/.build/preview"
   out="$PWD/.build/preview/Tern.app"
 fi
-if [[ -e $out ]]; then mv "$out" "$stage/previous.app"; fi
-mv "$app" "$out"
+# Stage beside the destination so replacement only uses same-volume renames.
+delivery=$(mktemp -d "$(dirname "$out")/.tern-delivery.XXXXXXXX")
+cleanup() {
+  if [[ -e "$delivery/previous.app" ]]; then
+    if [[ ! -e "$out" ]]; then
+      mv "$delivery/previous.app" "$out" || echo "旧包保留在 $delivery/previous.app" >&2
+    else
+      echo "旧包保留在 $delivery/previous.app" >&2
+    fi
+  fi
+  if [[ ! -e "$delivery/previous.app" ]]; then rm -rf "$delivery"; fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
+mv "$app" "$delivery/next.app"
+if [[ -e $out ]]; then mv "$out" "$delivery/previous.app"; fi
+mv "$delivery/next.app" "$out"
+rm -rf "$delivery/previous.app"
 echo "$out"
