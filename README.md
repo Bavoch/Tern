@@ -10,12 +10,12 @@ Tern 是一款轻量的桌面代理客户端，常驻 macOS 菜单栏或 Windows
 
 | 平台 | 下载 | 使用前准备 |
 | --- | --- | --- |
-| macOS 13+，Apple Silicon | [Tern 1.0.0 ZIP](https://github.com/Bavoch/Tern/releases/download/v2027.01.01/Tern-1.0.0-macOS-arm64.zip) | 解压后将 Tern.app 拖入「应用程序」。订阅导入需要 Python 3，包内已附 PyYAML。 |
-| Windows x64 | [Tern 0.1.0 ZIP](https://github.com/Bavoch/Tern/releases/download/v2027.01.01/Tern-0.1.0-Windows-x64.zip) | 解压整个目录，保留 Tern.exe 与 mihomo.exe 在一起。订阅导入需要可从 PATH 调用的 python.exe 和 PyYAML，可运行 `python -m pip install PyYAML`，再用 `python -I -c "import yaml"` 验证隔离模式下可用。 |
+| macOS 13+，Apple Silicon | [Tern 1.0.1 ZIP](https://github.com/Bavoch/Tern/releases/download/v2027.01.01.1/Tern-1.0.1-macOS-arm64.zip) | 解压后将 Tern.app 拖入「应用程序」。订阅导入需要 Python 3，包内已附 PyYAML。 |
+| Windows x64 | [Tern 0.1.1 ZIP](https://github.com/Bavoch/Tern/releases/download/v2027.01.01.1/Tern-0.1.1-Windows-x64.zip) | 解压整个目录，保留 Tern.exe 与 mihomo.exe 在一起。订阅导入需要可从 PATH 调用的 python.exe 和 PyYAML，可运行 `python -m pip install PyYAML`，再用 `python -I -c "import yaml"` 验证隔离模式下可用。 |
 
 两个包均包含 Mihomo 内核，无需另行下载。Tern 不提供订阅或节点，请自行准备可信的 HTTPS Clash YAML 订阅地址。
 
-macOS 版采用 ad-hoc 签名，未经 Apple 公证，当前发行包仅支持普通代理模式。Windows 版未经 Authenticode 签名，系统可能显示安全提示。请先核对 [SHA-256 校验值](https://github.com/Bavoch/Tern/releases/download/v2027.01.01/SHA256SUMS.txt)。Windows 包由交叉编译生成，尚未完成 Windows 真机验证。
+macOS 版采用 ad-hoc 签名，未经 Apple 公证，当前发行包仅支持普通代理模式。Windows 版未经 Authenticode 签名，系统可能显示安全提示。请先核对 [SHA-256 校验值](https://github.com/Bavoch/Tern/releases/download/v2027.01.01.1/SHA256SUMS.txt)。Windows 包在 GitHub 的 Windows x64 环境构建。增强模式的系统授权和真实网络接管仍需单独验证。
 
 ## 第一次连接
 
@@ -30,7 +30,7 @@ macOS 版采用 ad-hoc 签名，未经 Apple 公证，当前发行包仅支持�
 
 - [macOS 构建与测试](docs/guide.md#macos-开发版) 使用 Swift、AppKit 和 SwiftUI。
 - [Windows 构建与测试](docs/guide.md#从源码运行) 使用 Rust、MSVC 和 Win32。
-- 发布包对应的源码见 [版本标签](https://github.com/Bavoch/Tern/tree/v2027.01.01)。从源码构建时，按平台准备指定版本的 Mihomo。
+- 发布包对应的源码见 [版本标签](https://github.com/Bavoch/Tern/tree/v2027.01.01.1)。从源码构建时，按平台准备指定版本的 Mihomo。
 
 ## 参与开发
 
