@@ -6,7 +6,9 @@
 
 bool tern_child(pid_t pid, pid_t parent) {
     struct proc_bsdinfo info;
-    return pid > 1 && parent > 1 && proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == sizeof info && info.pbi_ppid == parent;
+    if (pid <= 1 || parent <= 1) return false;
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == sizeof info
+        && info.pbi_ppid == (uint32_t)parent;
 }
 static bool owns(pid_t pid, int port, int controller, bool sharing) {
     int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
