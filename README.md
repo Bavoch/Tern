@@ -2,6 +2,11 @@
 
 <img src="assets/title-96.png" width="72" alt="Tern">
 
+> [!NOTE]
+> **本项目 100% 由 AI 开发。** 测试尚未覆盖所有使用场景，你可能会遇到 Bug 或兼容性问题。反馈前请隐去订阅链接、密钥和 IP 地址。
+>
+> 如果你遇到问题，欢迎[提交 Issue](https://github.com/Bavoch/Tern/issues)，附上使用环境和复现步骤。
+
 Tern 是一款轻量的桌面代理客户端，常驻 macOS 菜单栏或 Windows 系统托盘。你可以管理多个订阅、测量节点延迟、自动优选线路，也可以固定使用某个节点。
 
 **[下载最新版本](https://github.com/Bavoch/Tern/releases/latest)** · [构建与使用指南](docs/guide.md) · [反馈问题](https://github.com/Bavoch/Tern/issues)
