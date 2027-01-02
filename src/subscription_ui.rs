@@ -8,9 +8,9 @@ pub const ADDRESS: i32 = 302;
 const FIELDS: [(i32, i32, usize); 2] = [(NAME, 75, 48), (ADDRESS, 143, 8192)];
 const FIELD_HEIGHT: i32 = 38;
 const ACTION_Y: i32 = HEIGHT - 30;
-const ACTION_TOP: i32 = ACTION_Y - 17;
-const HIT_TOP: i32 = ACTION_Y - 19;
-const HIT_BOTTOM: i32 = ACTION_Y + 19;
+const ACTION_TOP: i32 = ACTION_Y - 15;
+const HIT_TOP: i32 = ACTION_Y - 17;
+const HIT_BOTTOM: i32 = ACTION_Y + 17;
 pub const VISIBLE: usize = ((HEIGHT - 84) / 56) as usize;
 const ICON_ID: i32 = 100;
 const ICON_TOP: i32 = 274;
@@ -170,6 +170,8 @@ pub fn hit(a: &App, x: i32, y: i32) -> i32 {
     }
     match a.page {
         Page::Settings if (120..172).contains(&y) => 20,
+        Page::Settings if (116..144).contains(&x) && (198..226).contains(&y) => 26,
+        Page::Settings if (288..352).contains(&y) => 27,
         Page::Settings if (180..244).contains(&y) => 6,
         Page::Subscriptions => {
             if a.sub.list.is_empty() {
@@ -188,7 +190,7 @@ pub fn hit(a: &App, x: i32, y: i32) -> i32 {
             y if (ICON_TOP..ICON_TOP + 96).contains(&y) => {
                 ICON_ID + (y - ICON_TOP) / 48 * 6 + (x - 12) / 56
             }
-            HIT_TOP..=HIT_BOTTOM if x >= 238 => 23,
+            HIT_TOP..=HIT_BOTTOM if x >= 262 => 23,
             HIT_TOP..=HIT_BOTTOM if x <= 143 && a.sub.index < a.sub.list.len() => 24,
             _ => -1,
         },
@@ -203,33 +205,6 @@ fn elapsed(t: u64) -> String {
         3600..=86399 => format!("{} 小时前更新", dt / 3600),
         _ => format!("{} 天前更新", dt / 86400),
     }
-}
-fn active_source_index(a: &App) -> Option<usize> {
-    if a.sub.list.is_empty() {
-        return None;
-    }
-    if a.sub.list.len() == 1 {
-        return Some(0);
-    }
-    let current = actual(&a.state);
-    if !current.is_empty() {
-        let mut cursor = 1usize;
-        for (i, source) in a.sub.list.iter().enumerate() {
-            let end = cursor + source.nodes.len();
-            if a.catalog
-                .all
-                .get(cursor..end)
-                .is_some_and(|slice| slice.iter().any(|name| name == current))
-            {
-                return Some(i);
-            }
-            cursor = end;
-        }
-    }
-    a.catalog
-        .scope
-        .checked_sub(1)
-        .filter(|&i| i < a.sub.list.len())
 }
 pub unsafe fn paint(a: &App, g: &Paint) {
     let sub = &a.sub;
@@ -266,58 +241,39 @@ pub unsafe fn paint(a: &App, g: &Paint) {
                 g.surface(278, 8, 32, 32, false)
             }
             g.icon('\u{E710}', 294, 24, 16, if h == 21 { INK } else { GRAY });
-            let active = active_source_index(a);
             for (i, s) in sub.list.iter().skip(sub.offset).take(VISIBLE).enumerate() {
-                let source_index = sub.offset + i;
                 let y = 73 + i as i32 * 56;
                 let id = 30 + i as i32 * 2;
                 let failed = s.retry > now();
-                g.card(12, y - 25, 336, 50, h == id);
+                let hovered = h == id || h == id + 1;
+                g.card(12, y - 25, 336, 50, hovered);
                 g.source_icon(s.icon.unwrap_or_default(), 35, y, 18);
-                let name_x = if active == Some(source_index) {
-                    g.rect(55, y - 13, 6, 6, 3, 0x4da3ff);
-                    67
+                g.label(&s.name, (55, y - 10, 235), 14, false, INK, false);
+                let subtitle = if failed {
+                    "更新失败".into()
                 } else {
-                    55
+                    elapsed(s.updated)
                 };
                 g.label(
-                    &s.name,
-                    (name_x, y - 10, 290 - name_x),
-                    14,
-                    false,
-                    INK,
-                    false,
-                );
-                let meta = if failed {
-                    format!("{} 个节点 · 更新失败", s.nodes.len())
-                } else if s.hours == 0 {
-                    format!("{} 个节点 · {}", s.nodes.len(), elapsed(s.updated))
-                } else {
-                    format!(
-                        "{} 个节点 · {} · 每 {} 小时",
-                        s.nodes.len(),
-                        elapsed(s.updated),
-                        s.hours
-                    )
-                };
-                g.label(
-                    &meta,
+                    &subtitle,
                     (55, y + 11, 235),
                     12,
                     false,
                     if failed { 0xff857b } else { GRAY },
                     false,
                 );
-                if h == id + 1 {
-                    g.surface(299, y - 16, 34, 32, false)
+                if hovered || sub.working {
+                    if h == id + 1 {
+                        g.surface(299, y - 16, 34, 32, false)
+                    }
+                    g.icon(
+                        '\u{E72C}',
+                        316,
+                        y,
+                        16,
+                        if sub.working { MUTED } else { INK },
+                    );
                 }
-                g.icon(
-                    '\u{E72C}',
-                    316,
-                    y,
-                    16,
-                    if sub.working { MUTED } else { INK },
-                );
             }
             if sub.list.len() > VISIBLE {
                 let track = 56 * VISIBLE as i32;
@@ -349,8 +305,9 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             } else {
                 "订阅地址 · HTTPS"
             };
-            g.label(label, (18, top - 16, 311), 13, false, GRAY, false);
-            g.card(12, top, 336, FIELD_HEIGHT, false)
+            g.label(label, (18, top - 16, 311), 14, false, GRAY, false);
+            g.rect(12, top, 336, FIELD_HEIGHT, 10, 0x303030);
+            g.rect(13, top + 1, 334, FIELD_HEIGHT - 2, 9, BG);
         }
         g.card(12, 185, 336, 46, h == 22);
         g.label("自动更新", (24, 208, 120), 14, false, INK, false);
@@ -390,9 +347,9 @@ pub unsafe fn paint(a: &App, g: &Paint) {
         }
         if editing {
             if sub.confirm {
-                g.rect(12, ACTION_TOP, 112, 34, 8, 0x3b2224);
+                g.rect(12, ACTION_TOP, 112, 30, 8, 0x3b2224);
             } else if h == 24 {
-                g.surface(12, ACTION_TOP, 104, 34, false)
+                g.surface(12, ACTION_TOP, 104, 30, false)
             }
             g.label(
                 if sub.confirm {
@@ -408,25 +365,14 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             );
         }
         g.rect(
-            240,
+            264,
             ACTION_TOP,
-            108,
-            34,
-            10,
+            84,
+            30,
+            8,
             if h == 23 { 0xffffff } else { 0xe9e9e9 },
         );
-        g.label(
-            if sub.working {
-                "处理中…"
-            } else {
-                "保存"
-            },
-            (if sub.working { 267 } else { 281 }, ACTION_Y, 78),
-            13,
-            true,
-            0x181818,
-            false,
-        );
+        g.label("保存", (293, ACTION_Y, 60), 13, true, 0x181818, false);
     }
 }
 pub unsafe fn action(w: HWND, id: i32) {
@@ -467,7 +413,7 @@ pub unsafe fn action(w: HWND, id: i32) {
             } else {
                 sub.index = i;
                 sub.confirm = false;
-                sub.hours = sub.list.get(i).map_or(0, |s| s.hours);
+                sub.hours = sub.list.get(i).map_or(24, |s| s.hours);
                 sub.icon = sub.list.get(i).and_then(|s| s.icon).unwrap_or(i) % ICONS.len();
                 drop(a);
                 navigate(w, Page::Editor);

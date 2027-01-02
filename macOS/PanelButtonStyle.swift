@@ -76,7 +76,6 @@ struct PanelButtonStyle: ButtonStyle {
         .frame(minWidth: kind == .icon ? PanelLayout.row : nil,
                maxWidth: row ? .infinity : nil, minHeight: PanelLayout.row, alignment: row ? .leading : .center)
         .padding(.horizontal, inset)
-        .padding(.vertical, primary ? PanelLayout.detail : 0)
         .foregroundStyle(primary ? Color.white : destructive ? Color.red : Color.primary)
         .background {
           PanelButtonFill(prominent: primary, destructive: destructive, selected: selected)

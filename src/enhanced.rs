@@ -147,6 +147,18 @@ unsafe fn install(user: &str) -> Result<()> {
     }
     let m = manager(SC_MANAGER_CREATE_SERVICE)?;
     let dir = folder()?;
+    // Upgrade the stopped pre-LAN service without replacing its ACL or core.
+    if let Ok(service) = open(SERVICE_ALL_ACCESS) {
+        if service.state() != Some(SERVICE_STOPPED) {
+            return Err(STOP_ERR);
+        }
+        let tmp = dir.join("TernNetwork.new");
+        fs::write(&tmp, fs::read(source).map_err(|_| INSTALL_ERR)?)
+            .and_then(|_| fs::rename(tmp, dir.join("TernNetwork.exe")))
+            .and_then(|_| fs::write(dir.join("lan-v1"), b"1"))
+            .map_err(|_| INSTALL_ERR)?;
+        return Ok(());
+    }
     // Only install into a freshly created directory under Program Files.
     fs::create_dir(&dir).map_err(|_| INSTALL_ERR)?;
     let exe = dir.join("TernNetwork.exe");
@@ -154,6 +166,7 @@ unsafe fn install(user: &str) -> Result<()> {
         // Create with inherited Program Files permissions, never copy a portable file ACL.
         fs::write(&exe, fs::read(source).map_err(|_| INSTALL_ERR)?).map_err(|_| INSTALL_ERR)?;
         fs::write(dir.join("mihomo.exe"), bytes).map_err(|_| INSTALL_ERR)?;
+        fs::write(dir.join("lan-v1"), b"1").map_err(|_| INSTALL_ERR)?;
         let cmd = wide(&format!("\"{}\" --network-service", exe.display()));
         let raw = CreateServiceW(
             m.0,
@@ -182,6 +195,7 @@ unsafe fn install(user: &str) -> Result<()> {
     })();
     LocalFree(desc);
     if result.is_err() {
+        let _ = fs::remove_file(dir.join("lan-v1"));
         let _ = fs::remove_file(exe);
         let _ = fs::remove_file(dir.join("mihomo.exe"));
         let _ = fs::remove_dir(dir);
@@ -195,7 +209,13 @@ unsafe fn uninstall() -> Result<()> {
         return Err(STOP_ERR);
     }
     drop(svc);
-    for name in ["TernNetwork.exe", "mihomo.exe", "cache.db"] {
+    for name in [
+        "TernNetwork.exe",
+        "mihomo.exe",
+        "cache.db",
+        "lan-v1",
+        "TernNetwork.new",
+    ] {
         let path = dir.join(name);
         if path.exists() {
             fs::remove_file(path).map_err(|_| STOP_ERR)?;
@@ -231,7 +251,9 @@ pub unsafe fn dispatch() -> bool {
 }
 unsafe fn ensure() -> Result<Service> {
     if let Ok(s) = open(ACCESS) {
-        return Ok(s);
+        if folder()?.join("lan-v1").exists() {
+            return Ok(s);
+        }
     }
     let file = wide(
         &std::env::current_exe()
@@ -258,6 +280,9 @@ unsafe fn ensure() -> Result<Service> {
     }
     let h = Handle(info.hProcess);
     if WaitForSingleObject(h.0, 30000) != WAIT_OBJECT_0 {
+        return Err(INSTALL_ERR);
+    }
+    if !folder()?.join("lan-v1").exists() {
         return Err(INSTALL_ERR);
     }
     open(ACCESS)
@@ -397,7 +422,7 @@ unsafe fn run_bridge(
     let ui = watch(ui)?;
     let pid = core.parse().ok()?;
     let core = watch(core)?;
-    if !port_listener(pid, port) {
+    if !bridge_ready(pid, port) {
         return None;
     }
     let alive = || {
@@ -424,11 +449,7 @@ unsafe fn run_bridge(
             return None;
         }
         if notify.is_some() || ticks.is_multiple_of(10) {
-            if adapter()
-                && routed()
-                && port_listener(pid, port)
-                && (notify.is_none() || socks_ready(port))
-            {
+            if adapter() && routed() && bridge_ready(pid, port) {
                 misses = 0;
                 healthy += 1;
                 if healthy >= 4 {
@@ -452,61 +473,87 @@ unsafe fn run_bridge(
     Some(())
 }
 
-pub(super) fn udp_listener(pid: u32, port: u16) -> bool {
-    unsafe {
-        let mut size = 0;
-        GetExtendedUdpTable(null_mut(), &mut size, 0, 2, UDP_TABLE_OWNER_PID, 0);
-        let mut words = vec![0u32; (size as usize).div_ceil(4) + 32];
-        size += 128;
-        if GetExtendedUdpTable(
-            words.as_mut_ptr().cast(),
-            &mut size,
-            0,
-            2,
-            UDP_TABLE_OWNER_PID,
-            0,
-        ) != 0
-        {
-            return false;
+// Windows reports dual-stack wildcard sockets in the IPv6 table.
+fn listener(pid: u32, port: u16, tcp: bool, shared: bool) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+    for family in [AF_INET, AF_INET6] {
+        if !shared && family == AF_INET6 {
+            break;
         }
-        let rows = std::slice::from_raw_parts(
-            words.as_ptr().add(1).cast::<MIB_UDPROW_OWNER_PID>(),
-            words[0] as usize,
-        );
-        rows.iter().any(|r| {
-            r.dwOwningPid == pid
-                && r.dwLocalAddr == u32::from_ne_bytes([127, 0, 0, 1])
-                && u16::from_be(r.dwLocalPort as u16) == port
-        })
+        unsafe {
+            let query = |buffer, size| {
+                if tcp {
+                    GetExtendedTcpTable(
+                        buffer,
+                        size,
+                        0,
+                        family.into(),
+                        TCP_TABLE_OWNER_PID_LISTENER,
+                        0,
+                    )
+                } else {
+                    GetExtendedUdpTable(buffer, size, 0, family.into(), UDP_TABLE_OWNER_PID, 0)
+                }
+            };
+            let mut size = 0;
+            query(null_mut(), &mut size);
+            size += 128;
+            let mut words = vec![0u32; (size as usize).div_ceil(4)];
+            if query(words.as_mut_ptr().cast(), &mut size) != 0 {
+                continue;
+            }
+            macro_rules! owns {
+                ($row:ty, $address:expr) => {{
+                    let count = words[0] as usize;
+                    if count > (words.len() - 1) * 4 / size_of::<$row>() {
+                        return false;
+                    }
+                    let rows =
+                        std::slice::from_raw_parts(words.as_ptr().add(1).cast::<$row>(), count);
+                    rows.iter().any(|r| {
+                        r.dwOwningPid == pid
+                            && u16::from_be(r.dwLocalPort as u16) == port
+                            && $address(r)
+                    })
+                }};
+            }
+            let ip = if shared {
+                0
+            } else {
+                u32::from_ne_bytes([127, 0, 0, 1])
+            };
+            let found = match (tcp, family) {
+                (true, AF_INET) => owns!(MIB_TCPROW_OWNER_PID, |r: &MIB_TCPROW_OWNER_PID| r
+                    .dwLocalAddr
+                    == ip),
+                (false, AF_INET) => owns!(MIB_UDPROW_OWNER_PID, |r: &MIB_UDPROW_OWNER_PID| r
+                    .dwLocalAddr
+                    == ip),
+                (true, _) => owns!(MIB_TCP6ROW_OWNER_PID, |r: &MIB_TCP6ROW_OWNER_PID| r
+                    .ucLocalAddr
+                    == [0; 16]),
+                (false, _) => owns!(MIB_UDP6ROW_OWNER_PID, |r: &MIB_UDP6ROW_OWNER_PID| r
+                    .ucLocalAddr
+                    == [0; 16]),
+            };
+            if found {
+                return true;
+            }
+        }
     }
+    false
+}
+pub(super) fn udp_listener(pid: u32, port: u16) -> bool {
+    listener(pid, port, false, false) || listener(pid, port, false, true)
 }
 pub(super) fn port_listener(pid: u32, port: u16) -> bool {
-    unsafe {
-        let mut size = 0;
-        GetExtendedTcpTable(null_mut(), &mut size, 0, 2, TCP_TABLE_OWNER_PID_LISTENER, 0);
-        let mut words = vec![0u32; (size as usize).div_ceil(4) + 32];
-        size += 128;
-        let code = GetExtendedTcpTable(
-            words.as_mut_ptr().cast(),
-            &mut size,
-            0,
-            2,
-            TCP_TABLE_OWNER_PID_LISTENER,
-            0,
-        );
-        if code != 0 {
-            return false;
-        }
-        let rows = std::slice::from_raw_parts(
-            words.as_ptr().add(1).cast::<MIB_TCPROW_OWNER_PID>(),
-            words[0] as usize,
-        );
-        rows.iter().any(|r| {
-            r.dwOwningPid == pid
-                && r.dwLocalAddr == u32::from_ne_bytes([127, 0, 0, 1])
-                && u16::from_be(r.dwLocalPort as u16) == port
-        })
-    }
+    listener(pid, port, true, false) || listener(pid, port, true, true)
+}
+pub(super) fn ready(pid: u32, port: u16, shared: bool) -> bool {
+    listener(pid, port, true, shared) && listener(pid, port, false, shared) && socks_ready(port)
+}
+fn bridge_ready(pid: u32, port: u16) -> bool {
+    ready(pid, port, false) || ready(pid, port, true)
 }
 pub fn preference() -> bool {
     fs::read(data().join("enhanced")).is_ok_and(|v| v == b"1")
@@ -522,7 +569,7 @@ pub unsafe fn running() -> bool {
 }
 unsafe fn start(s: &Service, pid: u32) -> Result<()> {
     let port = ports::active();
-    if s.state() != Some(SERVICE_STOPPED) || !port_listener(pid, port) {
+    if s.state() != Some(SERVICE_STOPPED) || !bridge_ready(pid, port) {
         return Err(FAILED);
     }
     #[cfg(debug_assertions)]

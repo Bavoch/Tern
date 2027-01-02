@@ -37,7 +37,10 @@ static bool owns(pid_t pid, int port, int controller, bool sharing) {
     return found == 7;
 }
 bool tern_ready(pid_t pid, int port, int controller) {
-    return tern_ready_mode(pid, port, controller, false);
+    // The bridge follows the same core across live LAN changes. Both modes
+    // require matching TCP and UDP ownership and a SOCKS handshake on loopback.
+    return tern_ready_mode(pid, port, controller, false) ||
+           tern_ready_mode(pid, port, controller, true);
 }
 bool tern_ready_mode(pid_t pid, int port, int controller, bool sharing) {
     if ((port != 7890 && (port < 17891 || port > 17922)) || !owns(pid,port,controller,sharing)) return false;

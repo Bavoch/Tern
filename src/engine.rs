@@ -193,6 +193,7 @@ pub fn actual(v: &Snapshot) -> &str {
 pub fn make_config(
     list: &[Source],
     port: u16,
+    sharing: bool,
     address: &str,
     key: &str,
     pipe: Option<&str>,
@@ -205,7 +206,7 @@ pub fn make_config(
     let mut options = Vec::with_capacity(names.len() + 1);
     options.push("Auto".into());
     options.extend_from_slice(&names);
-    let mut config = json!({"mixed-port":port,"allow-lan":false,"external-controller":address,"secret":key,"log-level":"warning","mode":"rule","ipv6":true,
+    let mut config = json!({"mixed-port":port,"allow-lan":sharing,"bind-address":"*","lan-allowed-ips":["127.0.0.0/8","::1/128","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],"external-controller":address,"secret":key,"log-level":"warning","mode":"rule","ipv6":true,
  "proxies":null,"proxy-groups":[{"name":"Route","type":"select","proxies":options},{"name":"Auto","type":"url-test","url":"https://www.gstatic.com/generate_204","interval":300,"tolerance":60,"lazy":true}],
  "rules":["DOMAIN-SUFFIX,localhost,DIRECT","DOMAIN-SUFFIX,local,DIRECT","IP-CIDR,127.0.0.0/8,DIRECT,no-resolve","IP-CIDR,10.0.0.0/8,DIRECT,no-resolve","IP-CIDR,172.16.0.0/12,DIRECT,no-resolve","IP-CIDR,192.168.0.0/16,DIRECT,no-resolve","IP-CIDR6,::1/128,DIRECT,no-resolve","MATCH,Route"]});
     if let Some(pipe) = pipe {
@@ -263,7 +264,14 @@ fn benchmark_nodes() {
     let bytes = serde_json::to_vec(&json!({"proxies":proxies})).unwrap();
     for _ in 0..6 {
         let start = Instant::now();
-        let config = black_box(make_config(&list, 0, "localhost:19091", "mock", None));
+        let config = black_box(make_config(
+            &list,
+            0,
+            false,
+            "localhost:19091",
+            "mock",
+            None,
+        ));
         let ready = Instant::now();
         let state = black_box(serde_json::from_slice::<Snapshot>(&bytes).unwrap());
         let done = Instant::now();
@@ -295,7 +303,7 @@ mod tests {
         );
         let copy = source.clone();
         assert!(std::sync::Arc::ptr_eq(&source.nodes, &copy.nodes));
-        let (opts, text) = make_config(&[copy], 0, "localhost:19091", "mock", None);
+        let (opts, text) = make_config(&[copy], 0, false, "localhost:19091", "mock", None);
         assert_eq!(
             opts,
             [
@@ -315,8 +323,27 @@ mod tests {
         assert_eq!(source.nodes[2]["name"], "A");
     }
     #[test]
+    fn sharing_keeps_control_local_and_limits_clients() {
+        for enabled in [false, true] {
+            let (_, text) = make_config(&[], 7890, enabled, "127.0.0.1:19091", "mock", None);
+            let config: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(config["allow-lan"], enabled);
+            assert_eq!(config["external-controller"], "127.0.0.1:19091");
+            assert_eq!(
+                config["lan-allowed-ips"],
+                json!([
+                    "127.0.0.0/8",
+                    "::1/128",
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16"
+                ])
+            );
+        }
+    }
+    #[test]
     fn preserves_empty_and_pipe_modes() {
-        let (_, text) = make_config(&[], 0, "localhost:19091", "mock", Some("pipe"));
+        let (_, text) = make_config(&[], 0, false, "localhost:19091", "mock", Some("pipe"));
         let config: Value = serde_json::from_str(&text).unwrap();
         assert!(config.get("external-controller").is_none());
         assert_eq!(config["external-controller-pipe"], "pipe");

@@ -67,6 +67,7 @@ fn configuration(list: &[Source]) -> (Vec<String>, String) {
     make_config(
         list,
         ports::active(),
+        ports::sharing(),
         &ports::address(ports::controller()),
         key,
         controller::pipe(),
@@ -1001,6 +1002,13 @@ impl Paint<'_> {
         ]);
         path(&[(-4., 2.75), (0., 2.75)]);
     }
+    unsafe fn sharing_icon(&self, x: i32, y: i32) {
+        self.settings_path(x, y, &[(-6., 3.), (-6., 0.), (6., 0.), (6., 3.)]);
+        self.settings_path(x, y, &[(0., -3.), (0., 0.)]);
+        for (dx, dy) in [(0, -6), (-6, 6), (6, 6)] {
+            self.rect(x + dx - 2, y + dy - 2, 5, 5, 1, 0xd1d1d1);
+        }
+    }
     unsafe fn enhanced_icon(&self, x: i32, y: i32) {
         self.settings_path(
             x,
@@ -1022,6 +1030,26 @@ impl Paint<'_> {
             ],
         );
         self.settings_path(x, y, &[(1., -4.5), (-2.5, 0.), (2.5, 0.), (-1., 4.)]);
+    }
+    unsafe fn info_icon(&self, x: i32, y: i32, hover: bool) {
+        use std::f32::consts::TAU;
+        let color = if hover { INK } else { GRAY };
+        let point = |i: usize| {
+            let (sin, cos) = (TAU * i as f32 / 24.).sin_cos();
+            (x as f32 + 6. * cos, y as f32 + 6. * sin)
+        };
+        let mut prev = point(0);
+        for i in 1..=24 {
+            let next = point(i);
+            self.stroke_f([prev.0, prev.1, next.0, next.1], 0.65, color);
+            prev = next;
+        }
+        self.dot(x, y - 3, 0.75, color);
+        self.stroke_f(
+            [x as f32, y as f32 - 0.5, x as f32, y as f32 + 3.2],
+            0.7,
+            color,
+        );
     }
     unsafe fn rate_icon(&self, x: i32, y: i32, down: bool, color: u32) {
         self.icon_arc(x, y, 0., std::f32::consts::TAU, color);
@@ -1443,15 +1471,8 @@ impl App {
                 );
                 g.card(12, 180, 336, 64, h == 6);
                 g.enhanced_icon(36, 212);
-                g.label("增强模式", (56, 201, 180), 14, false, INK, false);
-                g.label(
-                    "让忽略系统代理的应用和游戏也能走代理",
-                    (56, 223, 224),
-                    12,
-                    false,
-                    GRAY,
-                    false,
-                );
+                g.label("增强模式", (56, 212, 62), 14, false, INK, false);
+                g.info_icon(130, 212, h == 26);
                 g.switch(212, self.enhanced);
                 if self.changing {
                     g.label("正在切换，请稍候…", (22, 266, 316), 12, false, GRAY, false);
@@ -1477,6 +1498,28 @@ impl App {
                     );
                 } else if !on {
                     g.label("下次连接时生效", (22, 266, 316), 12, false, MUTED, false);
+                }
+                g.card(12, 288, 336, 64, h == 27);
+                g.sharing_icon(36, 320);
+                g.label("局域网共享", (56, 309, 180), 14, false, INK, false);
+                g.label(
+                    "同网设备可免密使用，仅在可信网络开启",
+                    (56, 331, 230),
+                    12,
+                    false,
+                    GRAY,
+                    false,
+                );
+                g.switch(320, ports::sharing());
+                if ports::sharing() && on {
+                    g.label(
+                        &ports::sharing_address(),
+                        (22, 374, 316),
+                        12,
+                        false,
+                        GRAY,
+                        false,
+                    );
                 }
                 match startup_enabled() {
                     Ok(v) => g.switch(80, v),
@@ -1747,8 +1790,8 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
             let dc = k as HDC;
             SetTextColor(dc, rgb(INK));
-            SetBkColor(dc, rgb(0x232323));
-            SetDCBrushColor(dc, rgb(0x232323));
+            SetBkColor(dc, rgb(BG));
+            SetDCBrushColor(dc, rgb(BG));
             return GetStockObject(DC_BRUSH) as _;
         }
         WM_SHOWWINDOW => {
@@ -1846,6 +1889,9 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
                 tooltip::hover(w, page, hit);
                 return 0;
             } else if m == WM_LBUTTONDOWN {
+                if a.page == Page::Editor {
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(w);
+                }
                 a.pressed = if a.page == Page::Nodes && (10..1000).contains(&hit) {
                     a.row_name((hit - 10) as usize).cloned()
                 } else {
@@ -1940,6 +1986,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
                         SetTimer(w, SPEED_TIMER, 30, None);
                         let _ = a.tx.send("#test".into());
                     }
+                    27 if a.page == Page::Settings => ports::toggle_sharing(&mut a, w),
                     4 | 6 => enhanced::change(&mut a, w, id == 6),
                     5 => {
                         if toggle_startup().is_err() {

@@ -62,13 +62,13 @@ private struct PanelField<Content: View>: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: PanelLayout.hoverRadius, style: .continuous)
     VStack(alignment: .leading, spacing: PanelLayout.detail) {
-      Text(title).font(.caption).foregroundStyle(.secondary)
+      Text(title).font(.body).foregroundStyle(.secondary)
       content
         .textFieldStyle(.plain)
-        .font(.callout)
+        .font(.body)
         .padding(.horizontal, PanelLayout.gap)
-        .frame(height: 30)
-        .background(Color.primary.opacity(scheme == .dark ? 0.09 : 0.06), in: shape)
+        .frame(height: 32)
+        .contentShape(shape)
         .overlay(
           shape.stroke(
             focused ? Color.accentColor : Color.primary.opacity(scheme == .dark ? 0.14 : 0.10),
@@ -257,6 +257,102 @@ struct TrafficCards: View {
   }
 }
 
+private struct SubscriptionRow: View {
+  @Environment(\.colorScheme) private var scheme
+  let name: String
+  let subtitle: String
+  let failed: Bool
+  let refreshing: Bool
+  let edit: () -> Void
+  let refresh: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    let showRefresh = hovering || refreshing
+    let shape = RoundedRectangle(cornerRadius: PanelLayout.cardRadius, style: .continuous)
+    HStack(spacing: PanelLayout.gap) {
+      Button(action: edit) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(name)
+            .font(PanelLayout.rowTitle)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          if !subtitle.isEmpty {
+            Text(subtitle)
+              .font(.caption)
+              .foregroundStyle(failed ? Color.red : Color.secondary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, PanelLayout.inset)
+        .padding(.vertical, PanelLayout.cardVertical)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("编辑订阅")
+      RefreshButton(title: "刷新订阅", refreshing: refreshing, action: refresh)
+        .opacity(showRefresh ? 1 : 0)
+        .allowsHitTesting(showRefresh)
+        .padding(.trailing, PanelLayout.inset)
+    }
+    .background(
+      shape.fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
+        .overlay(
+          shape.fill(
+            Color.primary.opacity(
+              hovering ? PanelButtonPhase.hover.opacity(dark: scheme == .dark) : 0
+            )
+          )
+        )
+    )
+    .onHover { hovering = $0 }
+    .onDisappear { hovering = false }
+  }
+}
+
+private struct InfoTipAnchor: PreferenceKey {
+  struct Entry: Equatable {
+    let id: String
+    let text: String
+    let anchor: Anchor<CGRect>
+  }
+  static let defaultValue: [Entry] = []
+  static func reduce(value: inout [Entry], nextValue: () -> [Entry]) {
+    value.append(contentsOf: nextValue())
+  }
+}
+
+private struct InfoTipIcon: View {
+  let id: String
+  let label: String
+  let text: String
+  let onHoverChange: (String, Bool) -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Image(systemName: "info.circle")
+      .font(.system(size: 13))
+      .foregroundStyle(hovering ? Color.primary : Color.secondary)
+      .frame(width: 18, height: 18)
+      .contentShape(Rectangle())
+      .anchorPreference(key: InfoTipAnchor.self, value: .bounds) {
+        [InfoTipAnchor.Entry(id: id, text: text, anchor: $0)]
+      }
+      .onHover { inside in
+        hovering = inside
+        onHoverChange(id, inside)
+      }
+      .onDisappear {
+        hovering = false
+        onHoverChange(id, false)
+      }
+      .accessibilityLabel("\(label)说明")
+      .accessibilityValue(text)
+  }
+}
+
 struct Panel: View {
   @ObservedObject var m: Model
   let close: () -> Void
@@ -269,18 +365,111 @@ struct Panel: View {
   }
 
   @State private var confirm = false
+  @State private var activeTip: String?
+  @State private var tipTask: Task<Void, Never>?
+  @State private var copiedAddress = false
+  @State private var copiedTask: Task<Void, Never>?
+  @State private var clickMonitor: Any?
   @FocusState private var focusedField: EditorField?
 
   private enum EditorField: Hashable { case name, address }
-  private func setting(_ title: String, description: String? = nil, isOn: Binding<Bool>) -> some View {
-    VStack(alignment: .leading, spacing: PanelLayout.detail) {
-      Toggle(isOn: isOn) {
-        Text(title).frame(maxWidth: .infinity, alignment: .leading)
-      }.toggleStyle(.switch)
-      if let description {
-        Text(description).font(.caption).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+  private func updateTip(_ id: String, active: Bool) {
+    tipTask?.cancel()
+    tipTask = nil
+    if active {
+      if activeTip != nil {
+        activeTip = id
+      } else {
+        tipTask = Task { @MainActor in
+          do {
+            try await Task.sleep(for: .milliseconds(220))
+            activeTip = id
+          } catch {}
+        }
       }
+    } else if activeTip == id {
+      tipTask = Task { @MainActor in
+        do {
+          try await Task.sleep(for: .milliseconds(90))
+          if activeTip == id { activeTip = nil }
+        } catch {}
+      }
+    }
+  }
+  private func clearTip() {
+    tipTask?.cancel()
+    tipTask = nil
+    activeTip = nil
+  }
+  private func copySharingAddress(_ value: String) {
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.setString(value, forType: .string)
+    copiedTask?.cancel()
+    copiedAddress = true
+    copiedTask = Task { @MainActor in
+      do {
+        try await Task.sleep(for: .milliseconds(1200))
+        copiedAddress = false
+        copiedTask = nil
+      } catch {}
+    }
+  }
+  private func clearCopiedAddress() {
+    copiedTask?.cancel()
+    copiedTask = nil
+    copiedAddress = false
+  }
+  private func dismissEditorFocus() {
+    focusedField = nil
+    NSApp.keyWindow?.makeFirstResponder(nil)
+  }
+  private func isEditableInput(_ view: NSView?) -> Bool {
+    var current = view
+    while let v = current {
+      if v is NSTextView { return true }
+      if let field = v as? NSTextField, field.isEditable { return true }
+      current = v.superview
+    }
+    return false
+  }
+  private func installEditorClickMonitor() {
+    removeEditorClickMonitor()
+    clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+      guard let window = event.window, window === NSApp.keyWindow else { return event }
+      let hit = window.contentView?.hitTest(event.locationInWindow)
+      if !isEditableInput(hit) {
+        dismissEditorFocus()
+      }
+      return event
+    }
+  }
+  private func removeEditorClickMonitor() {
+    if let clickMonitor {
+      NSEvent.removeMonitor(clickMonitor)
+      self.clickMonitor = nil
+    }
+  }
+  private func setting(
+    _ title: String,
+    tipId: String? = nil,
+    description: String? = nil,
+    isOn: Binding<Bool>
+  ) -> some View {
+    HStack(spacing: PanelLayout.detail) {
+      Text(title)
+      if let description {
+        InfoTipIcon(
+          id: tipId ?? title,
+          label: title,
+          text: description,
+          onHoverChange: updateTip
+        )
+      }
+      Spacer(minLength: PanelLayout.gap)
+      Toggle(title, isOn: isOn)
+        .labelsHidden()
+        .toggleStyle(.switch)
     }
   }
 
@@ -303,13 +492,14 @@ struct Panel: View {
     }
     .frame(width: PanelLayout.width)
     .background(Color(nsColor: .windowBackgroundColor).opacity(0.8))
-    .disabled(!m.busy.isEmpty)
+    .allowsHitTesting(m.busy.isEmpty)
   }
 
   private var detail: some View {
     VStack(alignment: .leading, spacing: PanelLayout.gap) {
       HStack {
         Button {
+          guard m.busy.isEmpty else { return }
           m.screen = m.screen == .edit ? .sources : m.screen == .sources ? .settings : .home
           m.error = ""
           confirm = false
@@ -352,6 +542,7 @@ struct Panel: View {
             isOn: Binding(get: { m.login }, set: { _ in m.run("login", m.changeLogin) })
           )
           Button {
+            guard m.busy.isEmpty else { return }
             m.screen = .sources
           } label: {
             HStack {
@@ -382,21 +573,56 @@ struct Panel: View {
             Text("部分规则不兼容，已使用国内直连").font(.caption).foregroundStyle(.secondary)
           }
           setting(
-            m.busy == "sharing" ? "切换中…" : "局域网共享",
+            "局域网共享",
+            tipId: "sharing",
             description: "同一局域网的设备可免密使用本机代理。仅在可信网络中开启。",
             isOn: Binding(
               get: { m.routes.sharing },
-              set: { value in m.run("sharing") { try await m.configure(sharing: value) } }
+              set: { value in
+                guard m.busy.isEmpty else { return }
+                m.run("sharing") { try await m.configure(sharing: value) }
+              }
             )
           )
           if m.routes.sharing {
             if let port = m.port, let address = SystemProxy.localAddress {
-              Text("\(address):\(String(port))").monospacedDigit().textSelection(.enabled)
+              let endpoint = "\(address):\(String(port))"
+              HStack(spacing: PanelLayout.detail) {
+                Text("代理地址")
+                InfoTipIcon(
+                  id: "sharingAddress",
+                  label: "代理地址",
+                  text: "在其他设备的 Wi-Fi 或网络代理设置中，填入此 HTTP/SOCKS5 地址和端口即可共享代理。",
+                  onHoverChange: updateTip
+                )
+                Spacer(minLength: PanelLayout.gap)
+                Button {
+                  copySharingAddress(endpoint)
+                } label: {
+                  Group {
+                    if copiedAddress {
+                      HStack(spacing: 4) {
+                        Image(systemName: "checkmark").font(.caption2)
+                        Text("已复制")
+                      }
+                    } else {
+                      Text(endpoint).monospacedDigit()
+                    }
+                  }
+                  .foregroundStyle(.secondary)
+                }
+                .buttonStyle(PanelButtonStyle(.text))
+                .padding(.trailing, -PanelLayout.gap)
+                .help("点击复制")
+                .accessibilityLabel(copiedAddress ? "已复制代理地址" : "复制代理地址 \(endpoint)")
+                .onDisappear(perform: clearCopiedAddress)
+              }
             }
           }
           setting(
             m.busy == "mode" ? "切换中…" : "增强模式",
-            description: "通过虚拟网卡，让不遵循系统代理设置的应用和游戏也能使用代理。与局域网共享不能同时开启。",
+            tipId: "enhanced",
+            description: "通过虚拟网卡，让不遵循系统代理设置的应用和游戏也能使用代理。可与局域网共享同时开启。",
             isOn: Binding(get: { m.enhanced }, set: { _ in m.run("mode", m.changeMode) })
           )
           if m.registered {
@@ -413,6 +639,34 @@ struct Panel: View {
         Text(m.error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
       }
     }.padding(PanelLayout.inset)
+      .overlayPreferenceValue(InfoTipAnchor.self) { entries in
+        GeometryReader { proxy in
+          if let activeTip, let entry = entries.first(where: { $0.id == activeTip }) {
+            let rect = proxy[entry.anchor]
+            let maxWidth = PanelLayout.width - 2 * PanelLayout.inset
+            let shape = RoundedRectangle(cornerRadius: PanelLayout.hoverRadius, style: .continuous)
+            Text(entry.text)
+              .font(.body)
+              .foregroundStyle(.primary)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.horizontal, PanelLayout.inset)
+              .padding(.vertical, PanelLayout.gap)
+              .background(.regularMaterial, in: shape)
+              .overlay(shape.stroke(Color.primary.opacity(0.14), lineWidth: 1))
+              .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+              .frame(width: maxWidth, height: max(rect.minY - 6, 0), alignment: .bottomLeading)
+              .offset(x: PanelLayout.inset, y: 0)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
+      }
+      .onChange(of: m.screen) { _ in clearTip() }
+      .onDisappear(perform: clearTip)
+      .onExitCommand {
+        if activeTip != nil { clearTip() } else { close() }
+      }
   }
   var editing: Bool { m.sources.contains { $0.id == m.draft.id } }
   private func home(reading: TrafficReading) -> some View {
@@ -470,12 +724,7 @@ struct Panel: View {
       .onExitCommand(perform: close)
   }
   private func openEditor(_ source: Source?) {
-    if var source {
-      source.address = ""
-      m.draft = source
-    } else {
-      m.draft = Source()
-    }
+    m.draft = source ?? Source()
     confirm = false
     m.error = ""
     m.screen = .edit
@@ -500,56 +749,28 @@ struct Panel: View {
         }
         add
       } else {
-        let activeID = m.activeSource?.id
         TimelineView(.periodic(from: .now, by: 60)) { context in
           ScrollView {
             VStack(spacing: PanelLayout.gap) {
               ForEach(m.sources) { source in
                 let failed = m.failedSources.contains(source.id)
-                let nodesCount = m.routes.lists[source.id.uuidString]?.count ?? 0
-                PanelCard {
-                  HStack(spacing: PanelLayout.inset + PanelLayout.detail) {
-                    Button {
-                      openEditor(source)
-                    } label: {
-                      VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                          if activeID == source.id {
-                            Circle()
-                              .fill(Color.accentColor)
-                              .frame(width: PanelLayout.statusDot, height: PanelLayout.statusDot)
-                              .accessibilityLabel("当前使用")
-                          }
-                          Text(source.name)
-                            .font(PanelLayout.rowTitle)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        }
-                        Text(source.metaLabel(nodes: nodesCount, failed: failed, at: context.date))
-                          .font(.caption)
-                          .foregroundStyle(failed ? Color.red : Color.secondary)
-                          .lineLimit(1)
-                          .truncationMode(.tail)
-                      }
-                      .frame(maxWidth: .infinity, alignment: .leading)
-                      .padding(.vertical, 2)
-                      .contentShape(Rectangle())
-                    }.buttonStyle(PanelButtonStyle(.row))
-                      .help("编辑订阅")
-                    RefreshButton(
-                      title: "刷新订阅",
-                      refreshing: m.busy == source.id.uuidString || m.busy == "refreshAll"
-                    ) {
-                      m.run(source.id.uuidString) {
-                        do { try await m.update(source) }
-                        catch {
-                          m.failedSources.insert(source.id)
-                          throw error
-                        }
+                let subtitle = failed ? "更新失败" : source.updatedLabel(at: context.date)
+                SubscriptionRow(
+                  name: source.name,
+                  subtitle: subtitle,
+                  failed: failed,
+                  refreshing: m.busy == source.id.uuidString || m.busy == "refreshAll",
+                  edit: { openEditor(source) },
+                  refresh: {
+                    m.run(source.id.uuidString) {
+                      do { try await m.update(source) }
+                      catch {
+                        m.failedSources.insert(source.id)
+                        throw error
                       }
                     }
                   }
-                }
+                )
               }
             }
           }.frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
@@ -560,7 +781,7 @@ struct Panel: View {
   var editor: some View {
     let trimmedName = m.draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedAddress = m.draft.address.trimmingCharacters(in: .whitespacesAndNewlines)
-    let canSave = !trimmedName.isEmpty && (editing || !trimmedAddress.isEmpty)
+    let canSave = !trimmedName.isEmpty && !trimmedAddress.isEmpty
     return Group {
       PanelCard {
         PanelField(title: "名称", focused: focusedField == .name) {
@@ -568,7 +789,7 @@ struct Panel: View {
             .focused($focusedField, equals: .name)
         }
         PanelField(title: "订阅地址", focused: focusedField == .address) {
-          TextField(editing ? "留空保持不变" : "https://", text: $m.draft.address)
+          TextField("https://", text: $m.draft.address)
             .focused($focusedField, equals: .address)
         }
         HStack {
@@ -612,11 +833,8 @@ struct Panel: View {
           confirm = false
           m.run("save") { try await m.update(m.draft) }
         } label: {
-          HStack(spacing: PanelLayout.detail) {
-            if m.busy == "save" { ProgressView().controlSize(.small) }
-            Text(m.busy == "save" ? "保存中…" : "保存")
-          }
-          .padding(.horizontal, PanelLayout.gap)
+          Text("保存")
+            .padding(.horizontal, PanelLayout.detail)
         }
         .buttonStyle(PanelButtonStyle(.primary))
         .keyboardShortcut(.defaultAction)
@@ -626,8 +844,14 @@ struct Panel: View {
     .onChange(of: m.draft.name) { _ in confirm = false }
     .onChange(of: m.draft.address) { _ in confirm = false }
     .onChange(of: m.draft.hours) { _ in confirm = false }
-    .onAppear { focusedField = editing ? nil : .name }
-    .onDisappear { confirm = false }
+    .onAppear {
+      focusedField = editing ? nil : .name
+      installEditorClickMonitor()
+    }
+    .onDisappear {
+      confirm = false
+      removeEditorClickMonitor()
+    }
   }
   var nodes: some View {
     let names = m.nodeKeys

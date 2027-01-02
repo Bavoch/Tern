@@ -225,7 +225,7 @@ mod tests {
             .unwrap();
         let pipe = format!(r"\\.\pipe\tern-{:032x}", random());
         let key = format!("{:032x}", random());
-        let (_, config) = make_config(&[], port, "", &key, Some(&pipe));
+        let (_, config) = make_config(&[], port, false, "", &key, Some(&pipe));
         let core = test_core::TestCore::start(&config, false);
         let session = Session {
             host: std::process::id(),

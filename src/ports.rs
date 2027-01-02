@@ -4,16 +4,89 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 mod policy;
 pub use policy::{candidates, DEFAULT};
+static SHARING: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+pub fn sharing() -> bool {
+    SHARING
+        .get_or_init(|| {
+            std::sync::atomic::AtomicBool::new(
+                fs::read(data().join("sharing")).is_ok_and(|v| v == b"1"),
+            )
+        })
+        .load(Ordering::Acquire)
+}
+pub fn sharing_address() -> String {
+    let port = active();
+    // A UDP connect selects an interface without sending a packet. Private
+    // destinations bypass the enhanced adapter's default route.
+    for host in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+        if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect(host).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr() {
+                    if addr.ip().is_private() {
+                        return format!("HTTP / SOCKS5   {}:{port}", addr.ip());
+                    }
+                }
+            }
+        }
+    }
+    format!("HTTP / SOCKS5   本机局域网地址，端口 {port}")
+}
+fn apply_sharing(pid: u32, port: u16, enabled: bool) -> bool {
+    if port == 0 {
+        return true;
+    }
+    if !patch(port, enabled) {
+        return false;
+    }
+    for _ in 0..15 {
+        if enhanced::ready(pid, port, enabled) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    false
+}
+pub fn toggle_sharing(a: &mut App, w: HWND) {
+    if a.changing || a.sub.working {
+        a.err = "正在更新配置，请稍后重试".into();
+        return;
+    }
+    a.changing = true;
+    let pid = a.child.id();
+    let window = w as isize;
+    let old = sharing();
+    std::thread::spawn(move || {
+        let port = active();
+        let tmp = data().join("sharing.tmp");
+        let change = || {
+            fs::write(&tmp, if old { b"0" } else { b"1" }).map_err(|_| "无法保存共享设置")?;
+            if !apply_sharing(pid, port, !old) {
+                return Err("无法切换共享，请检查端口占用");
+            }
+            fs::rename(&tmp, data().join("sharing")).map_err(|_| "无法保存共享设置")?;
+            SHARING.get().unwrap().store(!old, Ordering::Release);
+            Ok(())
+        };
+        let mut result = change();
+        if result.is_err() && !apply_sharing(pid, port, old) {
+            result = Err("无法恢复共享设置，请退出并重启 Tern");
+            let _ = release(pid);
+        }
+        let mut a = UI.get().unwrap().lock().unwrap();
+        a.changing = false;
+        a.err = result.err().unwrap_or("").into();
+        drop(a);
+        unsafe {
+            InvalidateRect(window as _, null(), 0);
+        }
+    });
+}
+
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static CONTROL: OnceLock<u16> = OnceLock::new();
 #[cfg(debug_assertions)]
 pub fn attach(pid: u32, port: u16) -> Option<()> {
-    if port != 0
-        && !(candidates().any(|p| p == port)
-            && enhanced::port_listener(pid, port)
-            && enhanced::udp_listener(pid, port)
-            && enhanced::socks_ready(port))
-    {
+    if port != 0 && !(candidates().any(|p| p == port) && enhanced::ready(pid, port, sharing())) {
         return None;
     }
     ACTIVE.store(port, Ordering::Release);
@@ -44,8 +117,13 @@ pub fn label() -> String {
 pub fn available(port: u16) -> bool {
     TcpListener::bind(address(port)).is_ok() && UdpSocket::bind(address(port)).is_ok()
 }
-fn patch(port: u16) -> bool {
-    api("PATCH", "/configs", &json!({"mixed-port":port}).to_string()).is_some()
+fn patch(port: u16, shared: bool) -> bool {
+    api(
+        "PATCH",
+        "/configs",
+        &json!({"mixed-port":port,"allow-lan":shared}).to_string(),
+    )
+    .is_some()
 }
 pub fn activate(pid: u32) -> Result<(), &'static str> {
     select(pid, candidates())
@@ -55,21 +133,18 @@ fn select(pid: u32, choices: impl Iterator<Item = u16>) -> Result<(), &'static s
         release(pid)?;
     }
     for port in choices.filter(|p| policy::ready(*p, available, std::thread::sleep)) {
-        if !patch(port) {
-            let _ = patch(0);
+        if !patch(port, sharing()) {
+            let _ = patch(0, false);
             return Err("无法设置代理端口，请重试");
         }
         for _ in 0..15 {
-            if enhanced::port_listener(pid, port)
-                && enhanced::udp_listener(pid, port)
-                && enhanced::socks_ready(port)
-            {
+            if enhanced::ready(pid, port, sharing()) {
                 ACTIVE.store(port, Ordering::Release);
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(60));
         }
-        if !patch(0) {
+        if !patch(0, false) {
             return Err("代理端口重置失败，请重启 Tern");
         }
     }
@@ -80,7 +155,7 @@ pub fn release(pid: u32) -> Result<(), &'static str> {
     if port == 0 {
         return Ok(());
     }
-    if patch(0) {
+    if patch(0, false) {
         for _ in 0..15 {
             if !enhanced::port_listener(pid, port) && !enhanced::udp_listener(pid, port) {
                 ACTIVE.store(0, Ordering::Release);
@@ -112,7 +187,9 @@ mod tests {
         let third = temporary.local_addr().unwrap().port();
         let ctl = TcpListener::bind("127.0.0.1:0").unwrap();
         CONTROL.set(ctl.local_addr().unwrap().port()).unwrap();
-        let config = configuration(&[]).1;
+        let mut config: Value = serde_json::from_str(&configuration(&[]).1).unwrap();
+        config["lan-allowed-ips"] = json!(["127.0.0.0/8", "::1/128"]);
+        let config = config.to_string();
         drop(ctl);
         let guard = TestCore::start(&config, false);
         let pid = guard.child.id();
@@ -129,6 +206,12 @@ mod tests {
         assert_eq!(active(), 0);
         select(pid, [preferred, second, third].into_iter()).unwrap();
         assert_eq!(active(), third);
+        for shared in [true, false] {
+            assert!(apply_sharing(pid, third, shared));
+            assert!(!enhanced::ready(pid, third, !shared));
+            assert!(!enhanced::ready(std::process::id(), third, shared));
+            assert_eq!(active(), third);
+        }
         let reload = configuration(&[]).1;
         assert_eq!(
             serde_json::from_str::<Value>(&reload).unwrap()["mixed-port"],

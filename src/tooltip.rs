@@ -10,6 +10,7 @@ fn title(page: Page, hit: i32) -> Option<&'static str> {
         (Page::Home, 9) => Some("设置"),
         (Page::Home, 3) => Some("刷新节点延迟"),
         (Page::Nodes, 8) => Some("刷新节点延迟"),
+        (Page::Settings, 26) => Some("让忽略系统代理的应用和游戏也能走代理"),
         (Page::Subscriptions, 21) => Some("添加订阅"),
         (Page::Subscriptions, 25) => Some("刷新全部订阅"),
         (Page::Subscriptions, n) if n >= 30 && n % 2 == 1 => Some("刷新订阅"),
@@ -49,6 +50,7 @@ pub unsafe fn init(w: HWND) {
         null(),
     );
     if !tip.is_null() {
+        SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, 260);
         SendMessageW(tip, TTM_ADDTOOLW, 0, &tool(w) as *const _ as _);
         TIP.set(tip);
     }
@@ -113,6 +115,15 @@ pub unsafe fn show(w: HWND) {
     SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, &info as *const _ as _);
     SendMessageW(tip, TTM_TRACKPOSITION, 0, pos as _);
     SendMessageW(tip, TTM_TRACKACTIVATE, 1, &info as *const _ as _);
+}
+
+#[test]
+fn settings_info_tooltip() {
+    assert_eq!(
+        title(Page::Settings, 26),
+        Some("让忽略系统代理的应用和游戏也能走代理")
+    );
+    assert_eq!(title(Page::Home, 26), None);
 }
 
 #[test]

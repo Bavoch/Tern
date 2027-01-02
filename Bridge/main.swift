@@ -86,12 +86,22 @@ final class Session: NSObject, TunnelControl {
       }
     }
   }
-  private func watch() {
-    Self.queue.asyncAfter(deadline: .now() + 2) {
+  private func watch(retrying: Bool = false) {
+    Self.queue.asyncAfter(deadline: .now() + (retrying ? 0.15 : 2)) {
       guard !self.closed else { return }
-      guard self.child?.isRunning == true, self.route == self.interface(), self.healthy(),
+      guard self.child?.isRunning == true, self.route == self.interface(),
         self.connection != nil
       else {
+        self.cleanup()
+        self.connection?.invalidate()
+        return
+      }
+      // A live reload briefly closes both sockets while changing the bind address.
+      if !self.healthy() {
+        if !retrying {
+          self.watch(retrying: true)
+          return
+        }
         self.cleanup()
         self.connection?.invalidate()
         return

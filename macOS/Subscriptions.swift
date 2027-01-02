@@ -25,7 +25,7 @@ struct Source: Codable, Identifiable {
   var id = UUID()
   var name = ""
   var address = ""
-  var hours = 0
+  var hours = 24
   var updated = Date.distantPast
   var data = Data()
 

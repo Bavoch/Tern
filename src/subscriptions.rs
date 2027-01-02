@@ -174,7 +174,7 @@ impl Manager {
             offset: 0,
             index: 0,
             icon: 0,
-            hours: 0,
+            hours: 24,
             working: false,
             note: String::new(),
             failure: false,

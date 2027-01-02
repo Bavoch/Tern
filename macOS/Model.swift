@@ -16,7 +16,7 @@ import SwiftUI
   }
   @Published var selection = "Auto" {
     didSet {
-      UserDefaults.standard.set(Self.token(selection), forKey: "selectedRoute")
+      defaults.set(Self.token(selection), forKey: "selectedRoute")
     }
   }
 
@@ -31,7 +31,7 @@ import SwiftUI
   @Published var busy = ""
   @Published var error = ""
   @Published var recovery = SystemProxy.recoveryState() == .required
-  @Published var enhanced = UserDefaults.standard.bool(forKey: "enhanced")
+  @Published var enhanced: Bool
   @Published var tunnel = false
   @Published var login = false
   var visible = false {
@@ -43,7 +43,13 @@ import SwiftUI
   @Published private(set) var panelProbe: Task<Void, Never>?
   private var retry = [UUID: Date]()
   private let core: Core
-  init(core: Core = Core()) { self.core = core }
+  private let defaults: UserDefaults
+  init(core: Core = Core(), defaults: UserDefaults = .standard) {
+    self.core = core
+    self.defaults = defaults
+    enhanced = defaults.bool(forKey: "enhanced")
+    routes.sharing = defaults.bool(forKey: "sharing")
+  }
 
   private let bridge = Bridge()
   private var poll = Date.distantPast
@@ -90,11 +96,12 @@ import SwiftUI
     guard locked else { return }
     do {
       sources = try Vault.read()
-      routes = try Routes(sources)
-      routes.routing =
-        UserDefaults.standard.string(forKey: "routing").flatMap(Routing.init) ?? .subscription
-      routes.sharing = !enhanced && UserDefaults.standard.bool(forKey: "sharing")
-      if let token = UserDefaults.standard.data(forKey: "selectedRoute"),
+      var restored = try Routes(sources)
+      restored.routing =
+        defaults.string(forKey: "routing").flatMap(Routing.init) ?? .subscription
+      restored.sharing = routes.sharing
+      routes = restored
+      if let token = defaults.data(forKey: "selectedRoute"),
         let key = (Array(routes.lists.keys) + Array(routes.owners.keys)).first(where: {
           Self.token($0) == token
         })
@@ -181,10 +188,9 @@ import SwiftUI
     var next = routes
     next.routing = routing ?? routes.routing
     next.sharing = sharing ?? routes.sharing
-    guard !(next.sharing && enhanced) else { throw Failure("请先关闭增强模式") }
     try await apply(next, selection: selection)
-    UserDefaults.standard.set(next.routing.rawValue, forKey: "routing")
-    UserDefaults.standard.set(next.sharing, forKey: "sharing")
+    defaults.set(next.routing.rawValue, forKey: "routing")
+    defaults.set(next.sharing, forKey: "sharing")
   }
 
   func changeLogin() async throws {
@@ -193,7 +199,6 @@ import SwiftUI
   }
   func changeMode() async throws {
     let enable = !enhanced
-    guard !(enable && routes.sharing) else { throw Failure("请先关闭局域网共享") }
     if let port, enable != tunnel {
       if enable {
         try await bridge.start(port, identity: core.identity(port))
@@ -208,7 +213,7 @@ import SwiftUI
       tunnel = enable
     }
     enhanced = enable
-    UserDefaults.standard.set(enable, forKey: "enhanced")
+    defaults.set(enable, forKey: "enhanced")
   }
   @Published var registered = false
   func uninstall() async throws {
@@ -216,7 +221,7 @@ import SwiftUI
     try await bridge.uninstall()
     registered = Bridge.registered
     enhanced = false
-    UserDefaults.standard.set(false, forKey: "enhanced")
+    defaults.set(false, forKey: "enhanced")
   }
   private func proxy(_ port: Int?) async throws {
     if let port { _ = try await core.identity(port) }

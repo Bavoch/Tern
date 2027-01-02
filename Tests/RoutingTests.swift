@@ -1,3 +1,4 @@
+import PortCheck
 import SwiftUI
 import XCTest
 
@@ -67,8 +68,9 @@ final class RoutingTests: XCTestCase {
     let standard = try render(.settings, file: "settings-standard")
     model.enhanced = true
     XCTAssertEqual(try render(.settings, file: "settings-enhanced"), standard)
-    model.enhanced = originalEnhanced
     model.routes.sharing = true
+    _ = try render(.settings, file: "settings-both")
+    model.enhanced = originalEnhanced
     _ = try render(.sources, file: "sources")
     _ = try render(.sources, file: "sources-light", light: true)
     model.sources.append(Source(name: "第二份订阅", data: source.data))
@@ -196,6 +198,53 @@ final class RoutingTests: XCTestCase {
     XCTAssertEqual(routes.policy("Auto"), ["MATCH,Route"])
   }
 
+  @MainActor
+  func testSharingToggleDoesNotDimOrFlashSettingsPanel() throws {
+    let model = Model()
+    model.port = nil
+    model.enhanced = false
+    model.routes.sharing = false
+    model.screen = .settings
+
+    // 切换局域网共享处于 busy 期间，整个设置面板像素与空闲态一致，不整页变灰闪烁。
+    func snapshot() throws -> Data {
+      let host = NSHostingView(rootView: Panel(m: model, close: {}).surface(reading: .waiting))
+      host.appearance = NSAppearance(named: .darkAqua)
+      let size = host.fittingSize
+      host.frame = NSRect(origin: .zero, size: size)
+      host.layoutSubtreeIfNeeded()
+      let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: rep)
+      return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+    model.busy = ""
+    let idlePng = try snapshot()
+    model.busy = "sharing"
+    let busyPng = try snapshot()
+    model.busy = ""
+    XCTAssertEqual(idlePng, busyPng)
+  }
+
+  @MainActor func testIndependentSharingAndEnhancedPreferences() async throws {
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = Model(defaults: defaults)
+    XCTAssertFalse(model.routes.sharing)
+    try await model.changeMode()
+    try await model.configure(sharing: true)
+    let restored = Model(defaults: defaults)
+    XCTAssertTrue(restored.enhanced && restored.routes.sharing)
+    try await restored.changeMode()
+    XCTAssertTrue(restored.routes.sharing)
+    try await restored.changeMode()
+    XCTAssertTrue(restored.enhanced && restored.routes.sharing)
+    try await restored.configure(sharing: false)
+    XCTAssertTrue(restored.enhanced)
+    XCTAssertFalse(Model(defaults: defaults).routes.sharing)
+    XCTAssertNil(restored.port)
+  }
+
   func testSharing() async throws {
     guard ProcessInfo.processInfo.environment["TERN_VERIFY_LAN"] == "1" else {
       throw XCTSkip("Opt-in LAN test")
@@ -208,11 +257,20 @@ final class RoutingTests: XCTestCase {
     var routes = try Routes([Source(name: "one", data: data)])
     do {
       let port = try await core.start(routes, selection: "A", purpose: .probe)
+      let (pid, _) = try await core.identity(port)
+      func verifyBridge(sharing: Bool) {
+        XCTAssertTrue(tern_ready(pid, Int32(port), 0))
+        XCTAssertFalse(tern_ready_mode(pid, Int32(port), 0, !sharing))
+        XCTAssertFalse(tern_ready(getpid(), Int32(port), 0))
+      }
+      verifyBridge(sharing: false)
       routes.allowedIPs = ["127.0.0.0/8", "::1/128"]
       routes.sharing = true
       try await core.reload(routes, selection: "A", port: port)
+      verifyBridge(sharing: true)
       routes.sharing = false
       try await core.reload(routes, selection: "A", port: port)
+      verifyBridge(sharing: false)
       await core.stop()
       XCTAssertTrue(mixedPortAvailable(Int32(port)))
     } catch {
