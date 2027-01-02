@@ -1,9 +1,11 @@
 import Foundation
 
 struct Snapshot {
+  let selection: String?
   var actual: String?
   var delays = [String: Int]()
   init(_ nodes: [String: Object]) {
+    selection = nodes["Route"]?["now"] as? String
     var current = "Route"
     var visited = Set<String>()
     while let next = nodes[current]?["now"] as? String, visited.insert(current).inserted {

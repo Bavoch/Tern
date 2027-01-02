@@ -56,11 +56,15 @@ import SwiftUI
 
   var currentDelay: Int? { nodeDelay(selection) }
 
-  var currentUsage: SubscriptionUsage? {
+  var activeSource: Source? {
     // The default routing policy may use the first source, but its quota belongs only to that source.
     let key = online ? (actual ?? selection) : selection
-    return routes.source(for: key, fallbackToFirst: routes.sources.count == 1)?.usage
+    return routes.source(for: key, fallbackToFirst: routes.sources.count == 1)
   }
+
+  var currentUsage: SubscriptionUsage? { activeSource?.usage }
+
+  @Published var failedSources = Set<UUID>()
 
   private var locked = true
   var online: Bool { port != nil }
@@ -102,7 +106,7 @@ import SwiftUI
   }
   private var authorization: ProxyAuthorization?
 
-  func startup(importing: Bool, connecting: Bool, waitForPort: Bool) async -> String {
+  func startup(connecting: Bool, waitForPort: Bool) async -> String {
     busy = "proxy"
     defer { busy = "" }
     loadSources()
@@ -119,15 +123,9 @@ import SwiftUI
         }.value
         recovery = SystemProxy.recoveryState() == .required
       }
-      if importing { try await importVerge() }
       if waitForPort {
         guard !sources.isEmpty, !enhanced else { throw Failure("请先选择普通模式订阅") }
         FileHandle.standardOutput.write(Data("READY\n".utf8))
-        for _ in 0..<900 {
-          if mixedPortAvailable(7890) { break }
-          try await Task.sleep(nanoseconds: 200_000_000)
-        }
-        guard mixedPortAvailable(7890) else { throw Failure("7890 仍在使用") }
       }
       if connecting { try await connect() }
       return "节点 \(routes.lists[selection]?.count ?? routes.proxies.count)，规则 \(routes.policy(selection).count)，端口 \(port ?? 0)"
@@ -189,16 +187,6 @@ import SwiftUI
     UserDefaults.standard.set(next.sharing, forKey: "sharing")
   }
 
-  func importVerge() async throws {
-    var item = try await Task.detached { try Source.fromVerge() }.value
-    if let existing = sources.first(where: { $0.address == item.address }) {
-      item.id = existing.id
-      item.name = existing.name
-      item.hours = existing.hours
-    }
-    try await update(item, imported: true)
-  }
-
   func changeLogin() async throws {
     defer { login = Login.enabled }
     try await Login.set(!login)
@@ -240,28 +228,24 @@ import SwiftUI
     }.value
     if port == nil { authorization = nil }
   }
-  private func startCore(_ purpose: StartPurpose, restoreProfile: Bool = true) async throws -> Int {
-    if restoreProfile, Source.vergeAvailable,
-      let restored = await Task.detached(operation: { [sources] in
-        Source.restoringProfile(in: sources, read: Source.fromVerge)
-      }).value
-    {
-      // Existing nodes, selection and routing remain authoritative during migration.
-      sources = restored
-      routes.sources = restored
-      do { try Vault.save(restored) } catch {
-        self.error = "连接参数仅本次生效，未能保存到订阅"
-      }
-    }
-    return try await core.start(routes, selection: selection, purpose: purpose)
+  private func startCore(_ purpose: StartPurpose) async throws -> Int {
+    try await core.start(routes, selection: selection, purpose: purpose)
   }
 
   func connect() async throws {
     if online { try await disconnect(); return }
     guard !sources.isEmpty else { throw Failure("请先添加订阅") }
-    if try await SystemProxy.needsRestoreBeforeConnecting() { try await disconnect() }
+    let handoff = !enhanced && SystemProxy.canHandoff()
+    if !handoff, try await SystemProxy.needsRestoreBeforeConnecting() { try await disconnect() }
+    var attemptedPort: Int?
     do {
       let p = try await startCore(.connect)
+      if handoff || (p != 7890 && !enhanced && SystemProxy.listening(7890)) {
+        guard await RouteHealth.usable(port: p) else {
+          throw Failure("所选线路未通过联网检查，已保留原代理")
+        }
+      }
+      attemptedPort = p
       if enhanced {
         try await bridge.start(p, identity: core.identity(p))
         tunnel = true
@@ -273,7 +257,9 @@ import SwiftUI
     } catch {
       await bridge.stop()
       await core.stop()
-      if SystemProxy.pending { try await proxy(nil) }
+      if SystemProxy.pending, !handoff || SystemProxy.recordedPort() == attemptedPort {
+        try await proxy(nil)
+      }
       throw error
     }
   }
@@ -287,7 +273,7 @@ import SwiftUI
     recovery = false
   }
   func update(
-    _ source: Source, remove: Bool = false, background: Bool = false, imported: Bool = false
+    _ source: Source, remove: Bool = false, background: Bool = false
   ) async throws {
     guard !locked else { throw Failure("请解锁钥匙串后重新启动") }
     var next = sources
@@ -296,7 +282,7 @@ import SwiftUI
     } else {
       let refresh = background || screen != .edit
       let item = try await Task.detached { [sources] in
-        try source.prepare(in: sources, refresh: refresh, fetch: { imported ? $0 : try $0.fetch() })
+        try source.prepare(in: sources, refresh: refresh, fetch: { try $0.fetch() })
       }.value
       if let i = next.firstIndex(where: { $0.id == item.id }) {
         next[i] = item
@@ -307,14 +293,29 @@ import SwiftUI
     var list = try Routes(next)
     list.routing = routes.routing
     list.sharing = routes.sharing
-    let target = imported ? source.id.uuidString : list.retained(selection, from: routes)
+    let target = list.retained(selection, from: routes)
     if !next.isEmpty { _ = try await Core().start(list, selection: target, purpose: .validate) }
     try await apply(list, selection: target) { try Vault.save(next) }
     sources = next
     delay = [:]
     if list.lists[group] == nil { group = "Auto" }
     retry[source.id] = nil
+    failedSources.remove(source.id)
     if !background && screen == .edit { screen = .sources }
+  }
+
+  func refreshAll() async throws {
+    let items = sources
+    var lastError: Error?
+    for item in items {
+      do {
+        try await update(item, background: true)
+      } catch {
+        failedSources.insert(item.id)
+        lastError = error
+      }
+    }
+    if let lastError { throw lastError }
   }
   private var health = RouteHealth()
   private var review: Task<Void, Never>?
@@ -333,7 +334,7 @@ import SwiftUI
         if let target {
           busy = "select:" + selection
           defer { busy = "" }
-          try await core.activateVerified(target, fallback: health.pinned ?? selection)
+          try await core.activateVerified(target, group: selection)
           actual = target
           nextProbe = .distantPast
         }
@@ -346,17 +347,22 @@ import SwiftUI
         lastHealthError = ""
       } catch {
         guard !Task.isCancelled, id == reviewID, busy.isEmpty, self.port == port else { return }
-        health.rejected = state.rejected
-        if state.unreachable >= 2, health.pinned != nil {
+        if state.pinned == health.pinned || state.pinned == nil {
+          health = state
+        } else if let failed = state.pinned {
+          // Activation rolled back. Keep the previous route eligible, not the failed target.
+          health.rejected[failed] = Date().addingTimeInterval(180)
+        }
+        if health.unreachable >= 2, health.pinned != nil {
           // 整条线路失联且没有已验证替代时，交回原订阅自动组，避免锁死在离线节点。
           busy = "select:" + selection
           defer { busy = "" }
-          if (try? await core.choose(selection)) != nil {
+          if (try? await core.releasePreference(selection)) != nil {
             health.pinned = nil
             actual = nil
           }
         }
-        health.next = Date().addingTimeInterval(30)
+        health.next = Date().addingTimeInterval(10)
         if self.error.isEmpty || self.error == lastHealthError {
           lastHealthError = error.localizedDescription
           self.error = lastHealthError
@@ -476,8 +482,7 @@ import SwiftUI
     let temporary = !online
     do {
       if temporary {
-        // Opening the panel must not migrate or save subscription profiles.
-        _ = try await startCore(.probe, restoreProfile: !automatic)
+        _ = try await startCore(.probe)
       }
       try Task.checkCancellation()
       try await operation()
@@ -620,7 +625,13 @@ import SwiftUI
         })
       {
         retry[item.id] = Date().addingTimeInterval(1800)
-        run(item.id.uuidString) { [self] in try await update(item, background: true) }
+        run(item.id.uuidString) { [self] in
+          do { try await update(item, background: true) }
+          catch {
+            failedSources.insert(item.id)
+            throw error
+          }
+        }
       }
     }
   }

@@ -25,101 +25,6 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def same_nodes(original, active):
-    # Verge refreshes usage labels separately. Credentials, ordering and real names must still match.
-    if len(original) != len(active):
-        return False
-    for old, new in zip(original, active):
-        if old == new:
-            continue
-        if not any(
-            old["name"].startswith(k) and new["name"].startswith(k)
-            for k in ("剩余流量", "距离下次", "套餐到期")
-        ):
-            return False
-        if dict(old, name=new["name"]) != new:
-            return False
-    return True
-
-
-def verge():
-    from pathlib import Path
-
-    base = (
-        Path.home()
-        / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-    )
-
-    def read(path):
-        with path.open("rb") as f:
-            return yaml.safe_load(read_limited(f))
-
-    profiles = read(base / "profiles.yaml")
-    item = next(i for i in profiles["items"] if i["uid"] == profiles["current"])
-    if urllib.parse.urlsplit(item["url"]).scheme != "https":
-        raise ValueError()
-    original = read(base / "profiles" / Path(item["file"]).name)
-    active = read(base / "clash-verge.yaml")
-    rules = original.get("rules") or []
-    if not same_nodes(original["proxies"], active["proxies"]) or (
-        rules and active["rules"][-len(rules) :] != rules
-    ):
-        sys.exit(6)
-    prefix = active.get("rules", [])[: len(active.get("rules", [])) - len(rules)]
-    active["rules"] = rules
-    return active, dict(
-        usage=traffic(item.get("extra") or {}),
-        sampled=item.get("updated"),
-        name=item.get("name") or "Clash Verge",
-        address=item["url"],
-        prefix=prefix,
-    )
-
-
-# Keep only standalone encrypted resolvers selected in the local Verge config.
-# Never import DNS listeners, dialers, paths or URL parameters from a subscription.
-NODE_RESOLVERS = {
-    "https://223.5.5.5/dns-query",
-    "https://dns.alidns.com/dns-query",
-    "https://doh.pub/dns-query",
-    "tls://223.5.5.5",
-    "tls://dns.alidns.com",
-    "tls://dot.pub",
-    "https://1.1.1.1/dns-query",
-    "https://cloudflare-dns.com/dns-query",
-    "https://dns.google/dns-query",
-    "tls://dns.google",
-}
-
-
-def connection_profile(config):
-    dns = config.get("dns")
-    servers = []
-    if isinstance(dns, dict) and dns.get("enable") is True:
-        servers = dns.get("proxy-server-nameserver")
-    if not isinstance(servers, list):
-        servers = []
-    # Strip the legacy verification override. Mihomo must verify resolver certificates.
-    endpoints = []
-    for server in servers:
-        if not isinstance(server, str):
-            continue
-        endpoint, _, flags = server.partition("#")
-        if flags in ("", "skip-cert-verify=true") and endpoint in NODE_RESOLVERS:
-            endpoints.append(endpoint)
-
-    def flag(key):
-        value = config.get(key)
-        return value if isinstance(value, bool) else None
-
-    return {
-        "ipv6": flag("ipv6") is not False,
-        "concurrent": flag("tcp-concurrent"),
-        "unified": flag("unified-delay"),
-        "resolvers": list(dict.fromkeys(endpoints)),
-    }
-
-
 def policy(config, rules):
     if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
         raise ValueError()
@@ -178,22 +83,13 @@ def traffic(data):
 
 def main():
     meta = {}
-    if "--verge" in sys.argv:
-        try:
-            config, meta = verge()
-        except Exception:
-            sys.exit(5)
-    else:
-        config = download(meta)
+    config = download(meta)
     try:
         nodes = config["proxies"]
         if "--mac" in sys.argv:
             rules = config.get("rules") or []
-            prefix = meta.pop("prefix", [])
-            if "--verge" in sys.argv:
-                meta["network"] = connection_profile(config)
             try:
-                meta.update(rules=policy(config, rules), prefix=policy(config, prefix))
+                meta.update(rules=policy(config, rules))
             except (ValueError, KeyError, IndexError, TypeError):
                 meta.update(unsupported=True)
         emit(nodes, meta)

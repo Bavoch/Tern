@@ -133,6 +133,61 @@ final class ConnectionRowTests: XCTestCase {
     XCTAssertFalse(running)
   }
 
+  @MainActor func testTrafficStreamSurvivesNodeNavigation() async throws {
+    guard FileManager.default.isExecutableFile(atPath: coreBinary.path) else { throw XCTSkip("Install mihomo") }
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let core = Core(directory: dir)
+    let model = Model(core: core)
+    model.sources = [Source(name: "test", data: Data(#"[{"name":"Local","type":"http","server":"127.0.0.1","port":9}]"#.utf8))]
+    model.routes = try Routes(model.sources)
+    model.routes.routing = .global
+    model.delay = ["Auto": 10, "Local": 10]
+    model.recovery = false
+    let port = try await core.start(model.routes, selection: "Local", purpose: .probe)
+    do {
+      let pid = try await core.identity(port).0
+      func clients() throws -> Set<String> {
+        let command = Process()
+        let output = Pipe()
+        command.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        command.arguments = ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"]
+        command.standardOutput = output
+        try command.run()
+        command.waitUntilExit()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return Set(text.components(separatedBy: .newlines).filter { $0.hasPrefix("n127.0.0.1:19") && $0.contains("->127.0.0.1:") })
+      }
+      model.port = port
+      let window = mount(NSHostingView(rootView: Panel(m: model)))
+      defer { window.close() }
+      try await Task.sleep(for: .milliseconds(1250))
+      let home = try clients()
+      model.openNodes()
+      try await Task.sleep(for: .milliseconds(1250))
+      let nodes = try clients()
+      model.screen = .home
+      try await Task.sleep(for: .milliseconds(250))
+      let returned = try clients()
+      // URLSession can reuse a readiness socket. Identify the stream by its closure on disconnect.
+      model.port = nil
+      let continuous = home.intersection(nodes).intersection(returned)
+      XCTAssertFalse(continuous.isEmpty)
+      for _ in 0..<20 {
+        try await Task.sleep(for: .milliseconds(100))
+        if !continuous.isSubset(of: try clients()) { break }
+      }
+      XCTAssertFalse(continuous.isSubset(of: try clients()))
+      await core.stop()
+    } catch {
+      model.port = nil
+      await core.stop()
+      throw error
+    }
+  }
+
   @MainActor func testNodeScrollViewFillsCard() throws {
     _ = NSApplication.shared
     let model = Model()
@@ -224,7 +279,12 @@ final class ConnectionRowTests: XCTestCase {
     try click(width - 32)
     XCTAssertEqual(toggles, 1)
     XCTAssertEqual(selections, 0)
-    for (index, x) in [22, 60, 110, 135, width - 86].enumerated() {
+    for x in [22, 135, width - 86] {
+      try click(x)
+      XCTAssertEqual(selections, 0)
+      XCTAssertEqual(toggles, 1)
+    }
+    for (index, x) in [CGFloat(60), 100].enumerated() {
       try click(x)
       XCTAssertEqual(selections, index + 1)
       XCTAssertEqual(toggles, 1)

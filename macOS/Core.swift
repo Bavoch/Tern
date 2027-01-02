@@ -290,8 +290,9 @@ actor Core {
     }
   }
 
-  private func request(_ path: String, body: Object? = nil, nodeProbe: Bool = false) async throws -> Object {
+  private func request(_ path: String, body: Object? = nil, nodeProbe: Bool = false, clear: Bool = false) async throws -> Object {
     var req = controllerRequest(path)
+    if clear { req.httpMethod = "DELETE" }
     if let body {
       req.httpMethod = "PUT"
       req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -310,12 +311,27 @@ actor Core {
   func choose(_ name: String) async throws {
     _ = try await request("/proxies/Route", body: ["name": name])
   }
-  func activateVerified(_ name: String, fallback: String) async throws {
+  func releasePreference(_ group: String) async throws {
+    guard group == "Auto" || UUID(uuidString: group) != nil else { throw Failure("自动组无效") }
+    _ = try await request("/proxies/\(group)", clear: true)
+  }
+
+  func activateVerified(_ name: String, group: String) async throws {
+    guard group == "Auto" || UUID(uuidString: group) != nil else { throw Failure("自动组无效") }
+    // Keep the URLTest group in the data path so dial failures can trigger immediate failover.
+    let path = "/proxies/\(group)"
+    let previous = try await request(path)["fixed"] as? String
     do {
-      try await choose(name)
-      guard try await snapshot().actual == name else { throw Failure("线路切换未生效") }
+      _ = try await request(path, body: ["name": name])
+      try await choose(group)
+      let state = try await snapshot()
+      guard state.selection == group, state.actual == name else { throw Failure("线路切换未生效") }
     } catch {
-      try await choose(fallback)
+      if let previous, !previous.isEmpty {
+        _ = try await request(path, body: ["name": previous])
+      } else {
+        try await releasePreference(group)
+      }
       throw error
     }
   }
@@ -340,8 +356,8 @@ actor Core {
     throw failure
   }
 
-  func delays(_ group: String) async throws -> [String: Int] {
-    let result = try await request("/group/\(group)/delay?timeout=5000&url=\(Routes.probe)")
+  func delays(_ group: String, timeout: Int = 5000) async throws -> [String: Int] {
+    let result = try await request("/group/\(group)/delay?timeout=\(timeout)&url=\(Routes.probe)")
     return result.compactMapValues { $0 as? Int }.filter { $0.value > 0 }
   }
   func reload(_ routes: Routes, selection: String, port: Int) async throws {

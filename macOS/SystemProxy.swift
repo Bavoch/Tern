@@ -37,6 +37,37 @@ enum SystemProxy {
     return mayRelease(record.port, owned: nil, available: available) ? .required : .deferred
   }
 
+  static func listening(_ port: Int) -> Bool {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = UInt16(port).bigEndian
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
+    return withUnsafePointer(to: &address) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        connectxWithTimeout(fd, $0, &timeout)
+      }
+    }
+  }
+
+  private static func connectxWithTimeout(_ fd: Int32, _ address: UnsafePointer<sockaddr>,
+    _ timeout: inout timeval) -> Bool {
+    guard setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+    else { return false }
+    return Darwin.connect(fd, address, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+  }
+
+  static func recordedPort() -> Int? { try? readBackup(backup).port }
+
+  static func canHandoff(file: URL = backup, listening: (Int) -> Bool = SystemProxy.listening) -> Bool {
+    guard let record = try? readBackup(file) else { return false }
+    return listening(record.port)
+  }
+
   static func needsRestoreBeforeConnecting(
     file: URL = backup, available: (Int32) -> Bool = mixedPortAvailable,
     settings: (String) throws -> Object = { id in
@@ -139,7 +170,7 @@ enum SystemProxy {
   static func set(_ port: Int?, automatic: Bool = false, authorization: ProxyAuthorization? = nil,
     owned: Int? = nil) throws {
     if port == nil && !pending { return }
-    if port != nil && pending { throw Failure("请先恢复系统代理") }
+
     let access = try automatic ? nil : (authorization ?? ProxyAuthorization())
     defer { withExtendedLifetime(access) {} }
     let session =
@@ -161,6 +192,14 @@ enum SystemProxy {
       id = primary
       let old = try read(prefs, id)
       guard protocols.allSatisfy({ old[$0 + "User"] == nil }) else { throw Failure("请先关闭带认证的系统代理") }
+      // A different client may now serve the endpoint from a stale crash record.
+      // Preserve its current settings as the rollback target only after verifying it again.
+      if pending {
+        let prior = try readBackup(backup)
+        guard prior.id == id, prior.port != port, listening(prior.port),
+          protocols.contains(where: { pointsTo(old, $0, port: prior.port) })
+        else { throw Failure("原代理已变化，请重新连接") }
+      }
       let data = try PropertyListSerialization.data(
         fromPropertyList: ["id": id, "old": old, "port": port, "socks": true], format: .binary,
         options: 0)

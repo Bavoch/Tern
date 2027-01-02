@@ -14,11 +14,24 @@ pub fn set_child(pid: u32) {
     let _ = CHILD.set(pid);
 }
 
-// A fresh local endpoint for each dev reload, independent of TCP port reuse.
+// One authenticated controller per development host, shared by its panel generations.
+static NAME: OnceLock<Option<String>> = OnceLock::new();
+#[cfg(debug_assertions)]
+pub fn attach(pid: u32, name: String) -> Option<()> {
+    let nonce = name.strip_prefix(r"\\.\pipe\tern-")?;
+    if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    CHILD.set(pid).ok()?;
+    NAME.set(Some(name)).ok()
+}
 pub fn pipe() -> Option<&'static str> {
-    static NAME: OnceLock<Option<String>> = OnceLock::new();
     NAME.get_or_init(|| {
-        if !cfg!(debug_assertions) || std::env::var_os("TERN_DEV_RELOAD").is_none() {
+        #[cfg(debug_assertions)]
+        if !crate::dev_host::supervisor() && std::env::var_os("TERN_DEV_RELOAD").is_none() {
+            return None;
+        }
+        if !cfg!(debug_assertions) {
             return None;
         }
         let mut random = [0u8; 16];

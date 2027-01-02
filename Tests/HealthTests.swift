@@ -29,6 +29,10 @@ final class HealthTests: XCTestCase {
     let data = try PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
     try data.write(to: file)
     XCTAssertEqual(SystemProxy.recoveryState(file: file) { $0 != 7890 }, .deferred)
+    XCTAssertTrue(SystemProxy.canHandoff(file: file) { $0 == 7890 })
+    XCTAssertFalse(SystemProxy.canHandoff(file: file) { _ in false })
+    let active = SystemProxy.fields(7890)
+    XCTAssertEqual(SystemProxy.restore(SystemProxy.fields(17891), active, port: 17891)["HTTPPort"] as? Int, 7890)
     XCTAssertEqual(try Data(contentsOf: file), data)
     XCTAssertEqual(SystemProxy.recoveryState(file: file) { _ in true }, .required)
     try Data().write(to: file)
@@ -92,46 +96,48 @@ final class HealthTests: XCTestCase {
 }
 
 extension HealthTests {
-  func testVergeFailover() async throws {
-    guard ProcessInfo.processInfo.environment["TERN_VERIFY_VERGE"] == "1" else {
-      throw XCTSkip("Opt-in local Clash Verge failover test")
+  func testAutomaticQualityAndCooldown() {
+    let now = Date()
+    var state = RouteHealth(pinned: "active")
+    let names = ["active", "A 5x倍率", "B", "C 2倍", "D"]
+    let delays = ["A 5x倍率": 12, "B": 99, "C 2倍": 70]
+    XCTAssertEqual(state.candidates(names, delays: delays, now: now), ["C 2倍", "A 5x倍率", "B", "D"])
+    let mixed = ["one": 49, "two": 64, "three": 98, "four": 121, "five 5x": 53, "six 5x": 65]
+    XCTAssertEqual(Array(state.candidates(Array(mixed.keys), delays: mixed, now: now).prefix(4)),
+      ["one", "five 5x", "two", "six 5x"])
+    XCTAssertEqual(RouteHealth.penalty("A 0.5×"), 0)
+    XCTAssertEqual(RouteHealth.penalty("A 倍率：1.5"), 12)
+    XCTAssertEqual(RouteHealth.penalty("A 5X"), 100)
+    XCTAssertEqual(RouteHealth.penalty("A 12"), 0)
+    XCTAssertLessThan(RouteHealth.score("B", delay: 100, web: 300),
+      RouteHealth.score("C", delay: 50, web: 1000))
+    XCTAssertFalse(state.needsReplacement(reachable: true, web: false, now: now))
+    XCTAssertEqual(state.next, now.addingTimeInterval(5))
+    XCTAssertTrue(state.needsReplacement(reachable: true, web: false, now: now))
+    XCTAssertFalse(state.needsReplacement(reachable: true, web: true, now: now))
+    XCTAssertEqual(state.next, now.addingTimeInterval(20))
+    XCTAssertEqual(state.nextWebCheck, now.addingTimeInterval(20))
+  }
+
+  func testIntermittentFailuresAndRecovery() {
+    var state = RouteHealth(pinned: "a")
+    let now = Date()
+    func check(_ seconds: Double, _ passed: Bool) -> Bool {
+      state.needsReplacement(reachable: true, web: passed, now: now.addingTimeInterval(seconds))
     }
-    let source = try Source.fromVerge()
-    var routes = try Routes([source])
-    routes.routing = .global
-    let group = source.id.uuidString
-    let dead = UUID().uuidString
-    routes.proxies.append(["name": dead, "type": "http", "server": "127.0.0.1", "port": 9])
-    routes.lists["Auto"]?.append(dead)
-    routes.lists[group]?.append(dead)
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: directory, withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let core = Core(directory: directory)
-    do {
-      let port = try await core.start(routes, selection: dead, purpose: .probe)
-      var state = RouteHealth(pinned: dead)
-      let first = try await state.review(core: core, routes: routes, group: group, port: port)
-      XCTAssertNil(first)
-      let before = try await core.snapshot()
-      XCTAssertTrue(before.actual == dead)
-      guard
-        let replacement = try await state.review(
-          core: core, routes: routes, group: group, port: port)
-      else { throw Failure("没有找到替代线路") }
-      XCTAssertTrue(routes.owners[replacement] == source.id)
-      try await core.activateVerified(replacement, fallback: group)
-      let after = try await core.snapshot()
-      XCTAssertTrue(after.actual == replacement)
-      let passed = await RouteHealth.usable(port: port)
-      XCTAssertTrue(passed)
-      await core.stop()
-      XCTAssertTrue(mixedPortAvailable(Int32(port)))
-    } catch {
-      await core.stop()
-      throw error
+    for t in [0.0, 25.0] {
+      XCTAssertFalse(check(t, false))
+      XCTAssertFalse(check(t + 5, true))
+      XCTAssertEqual(state.nextWebCheck, now.addingTimeInterval(t + 25))
     }
+    XCTAssertTrue(check(50, false))
+    XCTAssertEqual(state.unreachable, 0)
+    for t in [55.0, 75.0, 95.0] { XCTAssertFalse(check(t, true)) }
+    XCTAssertEqual(state.nextWebCheck, now.addingTimeInterval(215))
+    XCTAssertFalse(check(215, false))
+    XCTAssertFalse(check(220, true))
+    XCTAssertFalse(check(240, false))
+    XCTAssertFalse(check(245, true))
+    XCTAssertFalse(check(430, false))
   }
 }

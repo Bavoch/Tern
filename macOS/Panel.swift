@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum PanelLayout {
@@ -22,7 +23,7 @@ enum PanelLayout {
   static let statusDot: CGFloat = 6
 }
 
-private enum PanelTint {
+enum PanelTint {
   static let download = Color(nsColor: .systemMint)
   static let upload = Color(nsColor: .systemBlue)
   static let route = Color(nsColor: .systemBlue)
@@ -52,6 +53,32 @@ private struct PanelCard<Content: View>: View {
   }
 }
 
+private struct PanelField<Content: View>: View {
+  @Environment(\.colorScheme) private var scheme
+  let title: String
+  var focused = false
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: PanelLayout.hoverRadius, style: .continuous)
+    VStack(alignment: .leading, spacing: PanelLayout.detail) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      content
+        .textFieldStyle(.plain)
+        .font(.callout)
+        .padding(.horizontal, PanelLayout.gap)
+        .frame(height: 30)
+        .background(Color.primary.opacity(scheme == .dark ? 0.09 : 0.06), in: shape)
+        .overlay(
+          shape.stroke(
+            focused ? Color.accentColor : Color.primary.opacity(scheme == .dark ? 0.14 : 0.10),
+            lineWidth: focused ? 1.5 : 1
+          )
+        )
+    }
+  }
+}
+
 private struct RefreshButton: View {
   let title: String
   let refreshing: Bool
@@ -65,8 +92,7 @@ private struct RefreshButton: View {
           if refreshing { ProgressView().controlSize(.small) }
         }
     }
-    .buttonStyle(PanelButtonStyle(.icon))
-    .accessibilityLabel(title)
+    .panelIconButton(title)
     .accessibilityValue(refreshing ? "正在刷新" : "")
     .disabled(refreshing)
   }
@@ -75,6 +101,7 @@ private struct RefreshButton: View {
 struct NodeStatus: View {
   let delay: Int?
   let testing: Bool
+  var selected = false
 
   var color: Color {
     guard let delay else { return .secondary }
@@ -83,11 +110,13 @@ struct NodeStatus: View {
 
   var body: some View {
     HStack(spacing: PanelLayout.gap) {
-      if let delay {
-        NodeLatency(milliseconds: delay)
-      } else {
-        Text(testing ? "测速中" : "未测").font(.callout).foregroundStyle(.secondary)
-      }
+      Group {
+        if let delay {
+          NodeLatency(milliseconds: delay)
+        } else {
+          Text(testing ? "测速中" : "未测").font(.callout)
+        }
+      }.foregroundStyle(selected ? Color.primary.opacity(0.85) : Color.secondary)
       Circle().fill(color)
         .frame(width: PanelLayout.statusDot, height: PanelLayout.statusDot)
         .accessibilityHidden(true)
@@ -100,7 +129,7 @@ private struct NodeLatency: View {
 
   var body: some View {
     Text(verbatim: milliseconds > 0 ? "\(milliseconds) ms" : "超时")
-      .font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+      .font(.callout).monospacedDigit().fixedSize()
   }
 }
 
@@ -129,23 +158,20 @@ struct ConnectionRow: View {
   var body: some View {
     PanelCard(height: PanelLayout.connection) {
       HStack(spacing: PanelLayout.inset) {
-        Button(action: select) {
-          HStack(spacing: PanelLayout.gap) {
-            NodePin().fill(.secondary, style: FillStyle(eoFill: true))
-              .frame(width: PanelLayout.pin, height: PanelLayout.pin)
-              .frame(width: PanelLayout.icon, height: PanelLayout.icon, alignment: .bottom)
-              .accessibilityHidden(true)
+        HStack(spacing: 0) {
+          NodePin().fill(.secondary, style: FillStyle(eoFill: true))
+            .frame(width: PanelLayout.pin, height: PanelLayout.pin)
+            .frame(width: PanelLayout.icon, height: PanelLayout.icon, alignment: .bottom)
+            .accessibilityHidden(true)
+          Button(action: select) {
             HStack(spacing: PanelLayout.gap) {
               Text(name).font(PanelLayout.rowTitle).lineLimit(1).truncationMode(.middle)
               Image(systemName: "chevron.right").font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            .frame(height: PanelLayout.row)
-            .background { PanelButtonFill().padding(.horizontal, -PanelLayout.gap) }
-          }
-          .frame(maxWidth: .infinity, minHeight: PanelLayout.row, alignment: .leading)
-          .contentShape(Rectangle())
-        }.buttonStyle(PanelButtonStyle(.inline))
+          }.buttonStyle(PanelButtonStyle(.text))
+          Spacer(minLength: 0)
+        }
         if let recover {
           Button(changing ? "恢复中…" : "恢复系统代理", action: recover)
             .buttonStyle(PanelButtonStyle(.text)).fixedSize()
@@ -169,7 +195,7 @@ enum TrafficReading: Equatable {
 
   func display(_ key: KeyPath<TrafficRate, UInt64>) -> (number: String, unit: String) {
     switch self {
-    case .waiting: return ("采样中…", "")
+    case .waiting: return TrafficRate.display(0)
     case .retrying: return ("重连中…", "")
     case .sample(let rate): return TrafficRate.display(rate[keyPath: key])
     }
@@ -208,26 +234,67 @@ struct TrafficCards: View {
   }
 }
 
+// The popover retains its root panel while the visible view's traffic task is cancelled.
+@MainActor final class PanelTraffic: ObservableObject {
+  @Published private(set) var reading: TrafficReading = .waiting
+  private var lastSample: TrafficRate?
+  private var connection: AnyCancellable?
+
+  init(_ model: Model) {
+    connection = model.$port.removeDuplicates().dropFirst().sink { [weak self] _ in
+      self?.lastSample = nil
+      self?.reading = .waiting
+    }
+  }
+
+  func receive(_ rate: TrafficRate?) {
+    if let rate { lastSample = rate }
+    reading = rate.map(TrafficReading.sample) ?? .retrying
+  }
+
+  func pause() {
+    if reading == .retrying { reading = lastSample.map(TrafficReading.sample) ?? .waiting }
+  }
+}
+
 struct Panel: View {
   @ObservedObject var m: Model
-  var close: () -> Void = {}
-  @State private var reading = TrafficReading.waiting
+  let close: () -> Void
+  @ObservedObject private var traffic: PanelTraffic
+
+  init(m: Model, close: @escaping () -> Void = {}) {
+    self.m = m
+    self.close = close
+    self.traffic = PanelTraffic(m)
+  }
+
   @State private var confirm = false
-  private func setting(_ title: String, isOn: Binding<Bool>) -> some View {
-    Toggle(isOn: isOn) {
-      Text(title).frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch)
+  @FocusState private var focusedField: EditorField?
+
+  private enum EditorField: Hashable { case name, address }
+  private func setting(_ title: String, description: String? = nil, isOn: Binding<Bool>) -> some View {
+    VStack(alignment: .leading, spacing: PanelLayout.detail) {
+      Toggle(isOn: isOn) {
+        Text(title).frame(maxWidth: .infinity, alignment: .leading)
+      }.toggleStyle(.switch)
+      if let description {
+        Text(description).font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 
   var body: some View {
-    surface(reading: reading)
-      .task(id: m.screen == .home ? m.port : nil) {
-        reading = .waiting
-        guard m.screen == .home, let port = m.port else { return }
-        await m.watchTraffic(port: port) { reading = $0.map(TrafficReading.sample) ?? .retrying }
+    // Keep one traffic subscription across page changes, including the return from the node list.
+    VStack(spacing: 0) { surface(reading: traffic.reading) }
+      .task(id: m.port) {
+        guard let port = m.port else { return }
+        await m.watchTraffic(port: port) { rate in
+          if m.port == port { traffic.receive(rate) }
+        }
       }
       .onAppear { m.visible = true }
-      .onDisappear { m.visible = false; reading = .waiting }
+      .onDisappear { m.visible = false; traffic.pause() }
   }
 
   func surface(reading: TrafficReading) -> some View {
@@ -245,6 +312,7 @@ struct Panel: View {
         Button {
           m.screen = m.screen == .edit ? .sources : m.screen == .sources ? .settings : .home
           m.error = ""
+          confirm = false
         } label: {
           Label("返回", systemImage: "chevron.left").labelStyle(.iconOnly)
         }.buttonStyle(PanelButtonStyle(.icon)).keyboardShortcut(.cancelAction)
@@ -258,6 +326,20 @@ struct Panel: View {
         if m.screen == .nodes {
           RefreshButton(title: "刷新节点延迟", refreshing: m.busy == "test" || m.panelProbe != nil) {
             m.run("test") { try await m.test() }
+          }
+        } else if m.screen == .sources && !m.sources.isEmpty {
+          HStack(spacing: PanelLayout.detail) {
+            if m.sources.count > 1 {
+              RefreshButton(title: "刷新全部订阅", refreshing: m.busy == "refreshAll") {
+                m.run("refreshAll") { try await m.refreshAll() }
+              }
+            }
+            Button {
+              openEditor(nil)
+            } label: {
+              Image(systemName: "plus")
+            }
+            .panelIconButton("添加订阅")
           }
         }
       }.padding(.horizontal, PanelLayout.detail)
@@ -301,6 +383,7 @@ struct Panel: View {
           }
           setting(
             m.busy == "sharing" ? "切换中…" : "局域网共享",
+            description: "同一局域网的设备可免密使用本机代理。仅在可信网络中开启。",
             isOn: Binding(
               get: { m.routes.sharing },
               set: { value in m.run("sharing") { try await m.configure(sharing: value) } }
@@ -310,10 +393,10 @@ struct Panel: View {
             if let port = m.port, let address = SystemProxy.localAddress {
               Text("\(address):\(String(port))").monospacedDigit().textSelection(.enabled)
             }
-            Text("局域网设备可免密使用代理，仅在可信网络开启。").font(.caption).foregroundStyle(.secondary)
           }
           setting(
             m.busy == "mode" ? "切换中…" : "增强模式",
+            description: "通过虚拟网卡，让不遵循系统代理设置的应用和游戏也能使用代理。与局域网共享不能同时开启。",
             isOn: Binding(get: { m.enhanced }, set: { _ in m.run("mode", m.changeMode) })
           )
           if m.registered {
@@ -346,10 +429,10 @@ struct Panel: View {
           m.registered = bundled && Bridge.registered
           m.screen = .settings
         } label: {
-          Label("设置", systemImage: "gearshape").labelStyle(.iconOnly)
+          Image(systemName: "gearshape")
             .font(PanelLayout.actionIcon).frame(width: PanelLayout.row, height: PanelLayout.row)
             .contentShape(Rectangle())
-        }.buttonStyle(PanelButtonStyle(.icon))
+        }.panelIconButton("设置")
       }.padding(.leading, PanelLayout.inset).padding(.trailing, PanelLayout.gap)
         .frame(height: PanelLayout.bar)
       VStack(spacing: PanelLayout.gap) {
@@ -386,84 +469,165 @@ struct Panel: View {
     }.padding(.horizontal, PanelLayout.inset)
       .onExitCommand(perform: close)
   }
+  private func openEditor(_ source: Source?) {
+    if var source {
+      source.address = ""
+      m.draft = source
+    } else {
+      m.draft = Source()
+    }
+    confirm = false
+    m.error = ""
+    m.screen = .edit
+  }
+
   var add: some View {
     Button {
-      m.draft = Source()
-      m.screen = .edit
+      openEditor(nil)
     } label: {
       Label("添加订阅", systemImage: "plus").frame(maxWidth: .infinity)
     }.buttonStyle(PanelButtonStyle(.primary))
   }
   var subscriptions: some View {
     Group {
-      if !m.sources.isEmpty {
-        ScrollView {
-          VStack(spacing: PanelLayout.gap) {
-            ForEach(m.sources) { source in
-              PanelCard {
-                HStack(spacing: PanelLayout.inset) {
-                  Button {
-                    m.draft = source
-                    m.draft.address = ""
-                    m.screen = .edit
-                  } label: {
-                    HStack {
-                      VStack(alignment: .leading) {
-                        Text(source.name).lineLimit(1)
-                        Text(source.updated, style: .relative).font(.caption).foregroundStyle(
-                          .secondary)
+      if m.sources.isEmpty {
+        PanelCard {
+          Text("暂无订阅")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, PanelLayout.inset)
+        }
+        add
+      } else {
+        let activeID = m.activeSource?.id
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+          ScrollView {
+            VStack(spacing: PanelLayout.gap) {
+              ForEach(m.sources) { source in
+                let failed = m.failedSources.contains(source.id)
+                let nodesCount = m.routes.lists[source.id.uuidString]?.count ?? 0
+                PanelCard {
+                  HStack(spacing: PanelLayout.inset + PanelLayout.detail) {
+                    Button {
+                      openEditor(source)
+                    } label: {
+                      VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                          if activeID == source.id {
+                            Circle()
+                              .fill(Color.accentColor)
+                              .frame(width: PanelLayout.statusDot, height: PanelLayout.statusDot)
+                              .accessibilityLabel("当前使用")
+                          }
+                          Text(source.name)
+                            .font(PanelLayout.rowTitle)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        }
+                        Text(source.metaLabel(nodes: nodesCount, failed: failed, at: context.date))
+                          .font(.caption)
+                          .foregroundStyle(failed ? Color.red : Color.secondary)
+                          .lineLimit(1)
+                          .truncationMode(.tail)
                       }
-                      Spacer()
-                      Text("\(m.routes.lists[source.id.uuidString]?.count ?? 0) 个节点")
-                        .foregroundStyle(
-                          .secondary)
-                    }.contentShape(Rectangle())
-                  }.buttonStyle(PanelButtonStyle(.row))
-                  RefreshButton(title: "刷新订阅", refreshing: m.busy == source.id.uuidString) {
-                    m.run(source.id.uuidString) { try await m.update(source) }
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .padding(.vertical, 2)
+                      .contentShape(Rectangle())
+                    }.buttonStyle(PanelButtonStyle(.row))
+                      .help("编辑订阅")
+                    RefreshButton(
+                      title: "刷新订阅",
+                      refreshing: m.busy == source.id.uuidString || m.busy == "refreshAll"
+                    ) {
+                      m.run(source.id.uuidString) {
+                        do { try await m.update(source) }
+                        catch {
+                          m.failedSources.insert(source.id)
+                          throw error
+                        }
+                      }
+                    }
                   }
                 }
-                if let usage = source.usage { UsageSummary(usage: usage) }
               }
             }
-          }
-        }.frame(maxHeight: 264).fixedSize(horizontal: false, vertical: true)
-      }
-      add
-      if Source.vergeAvailable {
-        Button(m.busy == "verge" ? "导入中…" : "从 Clash Verge 导入当前订阅") {
-          m.run("verge", m.importVerge)
-        }.buttonStyle(PanelButtonStyle(.text)).frame(maxWidth: .infinity)
+          }.frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
   }
   var editor: some View {
-    Group {
+    let trimmedName = m.draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedAddress = m.draft.address.trimmingCharacters(in: .whitespacesAndNewlines)
+    let canSave = !trimmedName.isEmpty && (editing || !trimmedAddress.isEmpty)
+    return Group {
       PanelCard {
-        TextField("名称", text: $m.draft.name)
-        SecureField(editing ? "新地址（留空不变）" : "订阅地址（https://）", text: $m.draft.address)
-        Picker("自动更新", selection: $m.draft.hours) {
-          Text("关闭").tag(0)
-          ForEach([6, 12, 24], id: \.self) { Text("\($0) 小时").tag($0) }
+        PanelField(title: "名称", focused: focusedField == .name) {
+          TextField("例如：主力线路", text: $m.draft.name)
+            .focused($focusedField, equals: .name)
+        }
+        PanelField(title: "订阅地址", focused: focusedField == .address) {
+          TextField(editing ? "留空保持不变" : "https://", text: $m.draft.address)
+            .focused($focusedField, equals: .address)
+        }
+        HStack {
+          Text("自动更新")
+          Spacer()
+          Picker("自动更新", selection: $m.draft.hours) {
+            Text("关闭").tag(0)
+            ForEach([6, 12, 24], id: \.self) { Text("\($0) 小时").tag($0) }
+          }.labelsHidden()
         }
       }
-      HStack {
+      HStack(spacing: PanelLayout.gap) {
         if editing {
-          Button(m.busy == "delete" ? "删除中…" : "删除", role: .destructive) { confirm = true }
-            .buttonStyle(PanelButtonStyle(.text))
-            .confirmationDialog("删除这条订阅？", isPresented: $confirm) {
-              Button("删除订阅", role: .destructive) {
-                m.run("delete") { try await m.update(m.draft, remove: true) }
-              }
+          Button(role: .destructive) {
+            if confirm {
+              confirm = false
+              m.run("delete") { try await m.update(m.draft, remove: true) }
+            } else {
+              confirm = true
             }
+          } label: {
+            HStack(spacing: PanelLayout.detail) {
+              if m.busy == "delete" {
+                ProgressView().controlSize(.small)
+              } else if confirm {
+                Image(systemName: "checkmark").font(.caption.weight(.semibold))
+              }
+              Text(m.busy == "delete" ? "删除中…" : confirm ? "再次点击删除" : "删除")
+            }
+          }
+          .buttonStyle(PanelButtonStyle(.text))
+          .background(
+            confirm
+              ? Color.red.opacity(0.14)
+              : Color.clear,
+            in: RoundedRectangle(cornerRadius: PanelLayout.hoverRadius, style: .continuous)
+          )
         }
         Spacer()
-        Button(m.busy == "save" ? "保存中…" : "保存") { m.run("save") { try await m.update(m.draft) } }
-          .buttonStyle(PanelButtonStyle(.primary))
-          .keyboardShortcut(.defaultAction).disabled(
-            m.draft.name.isEmpty || (!editing && m.draft.address.isEmpty))
+        Button {
+          confirm = false
+          m.run("save") { try await m.update(m.draft) }
+        } label: {
+          HStack(spacing: PanelLayout.detail) {
+            if m.busy == "save" { ProgressView().controlSize(.small) }
+            Text(m.busy == "save" ? "保存中…" : "保存")
+          }
+          .padding(.horizontal, PanelLayout.gap)
+        }
+        .buttonStyle(PanelButtonStyle(.primary))
+        .keyboardShortcut(.defaultAction)
+        .disabled(!canSave)
       }
-    }.controlSize(.large)
+    }
+    .onChange(of: m.draft.name) { _ in confirm = false }
+    .onChange(of: m.draft.address) { _ in confirm = false }
+    .onChange(of: m.draft.hours) { _ in confirm = false }
+    .onAppear { focusedField = editing ? nil : .name }
+    .onDisappear { confirm = false }
   }
   var nodes: some View {
     let names = m.nodeKeys
@@ -488,22 +652,24 @@ struct Panel: View {
     }
   }
   func row(_ key: String, _ name: String) -> some View {
-    Button {
+    let selected = key == m.selection
+    return Button {
       m.select(key)
     } label: {
       HStack(spacing: PanelLayout.gap) {
         ZStack {
           if m.busy == "select:" + key {
             ProgressView().controlSize(.small)
-          } else if key == m.selection {
-            Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+          } else if selected {
+            Image(systemName: "checkmark").fontWeight(.bold).accessibilityHidden(true)
           }
         }.frame(width: PanelLayout.row / 2)
-        Text(name).lineLimit(1).truncationMode(.middle)
+        Text(name).fontWeight(selected ? .semibold : nil).lineLimit(1).truncationMode(.middle)
         Spacer(minLength: 0)
-        NodeStatus(delay: m.nodeDelay(key), testing: (m.busy == "test" || m.panelProbe != nil) && key != m.group)
+        NodeStatus(delay: m.nodeDelay(key),
+          testing: (m.busy == "test" || m.panelProbe != nil) && key != m.group, selected: selected)
       }.frame(height: PanelLayout.row).contentShape(Rectangle())
-    }.buttonStyle(PanelButtonStyle(.row))
-      .accessibilityAddTraits(key == m.selection ? .isSelected : [])
+    }.buttonStyle(PanelButtonStyle(.row, selected: selected))
+      .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }

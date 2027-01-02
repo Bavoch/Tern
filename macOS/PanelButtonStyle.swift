@@ -28,27 +28,34 @@ struct PanelButtonFill: View {
   @Environment(\.colorScheme) private var scheme
   var prominent = false
   var destructive = false
+  var selected = false
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: PanelLayout.hoverRadius, style: .continuous)
     let tint: Color = prominent ? .black : destructive ? .red : .primary
-    shape.fill(prominent ? Color.accentColor : .clear)
+    let selection = PanelTint.route.opacity(scheme == .dark ? 0.32 : 0.17)
+    shape.fill(prominent ? Color.accentColor : selected ? selection : .clear)
       .overlay(shape.fill(tint.opacity(phase.opacity(dark: scheme == .dark))))
       .allowsHitTesting(false)
   }
 }
 
 struct PanelButtonStyle: ButtonStyle {
-  enum Kind: CaseIterable { case icon, row, text, primary, inline }
+  enum Kind: CaseIterable { case icon, row, text, primary }
   let kind: Kind
-  init(_ kind: Kind) { self.kind = kind }
+  let selected: Bool
+  init(_ kind: Kind, selected: Bool = false) {
+    self.kind = kind
+    self.selected = selected
+  }
 
   func makeBody(configuration: Configuration) -> some View {
-    Face(kind: kind, configuration: configuration)
+    Face(kind: kind, selected: selected, configuration: configuration)
   }
 
   private struct Face: View {
     let kind: Kind
+    let selected: Bool
     let configuration: Configuration
     @Environment(\.isEnabled) private var enabled
     @Environment(\.panelButtonPhase) private var inherited
@@ -64,7 +71,7 @@ struct PanelButtonStyle: ButtonStyle {
       let destructive = configuration.role == .destructive
       let primary = kind == .primary
       let row = kind == .row
-      let inset = kind == .icon || kind == .inline ? 0 : PanelLayout.gap
+      let inset = kind == .icon ? 0 : PanelLayout.gap
       configuration.label
         .frame(minWidth: kind == .icon ? PanelLayout.row : nil,
                maxWidth: row ? .infinity : nil, minHeight: PanelLayout.row, alignment: row ? .leading : .center)
@@ -72,7 +79,7 @@ struct PanelButtonStyle: ButtonStyle {
         .padding(.vertical, primary ? PanelLayout.detail : 0)
         .foregroundStyle(primary ? Color.white : destructive ? Color.red : Color.primary)
         .background {
-          if kind != .inline { PanelButtonFill(prominent: primary, destructive: destructive) }
+          PanelButtonFill(prominent: primary, destructive: destructive, selected: selected)
         }
         .environment(\.panelButtonPhase, phase)
         .contentShape(Rectangle())
@@ -81,5 +88,13 @@ struct PanelButtonStyle: ButtonStyle {
         .onDisappear { hovering = false }
         .padding(.horizontal, row ? -inset : 0)
     }
+  }
+}
+
+extension View {
+  func panelIconButton(_ title: String) -> some View {
+    buttonStyle(PanelButtonStyle(.icon))
+      .accessibilityLabel(title)
+      .help(title)
   }
 }

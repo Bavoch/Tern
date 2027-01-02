@@ -110,6 +110,7 @@ pub enum Change {
     Save(usize, String, String, u64, usize),
     Delete(usize),
     Refresh(usize),
+    RefreshAll,
 }
 fn commit(old: &[Source], new: &[Source]) -> Result<Vec<String>, String> {
     let path = stage(new)?;
@@ -192,11 +193,8 @@ impl Manager {
         let win = w as isize;
         std::thread::spawn(move || {
             let mut list = old.clone();
-            let refresh = if let Change::Refresh(i) = &change {
-                Some(*i)
-            } else {
-                None
-            };
+            let mut failed = Vec::new();
+            let mut partial_err = None;
             let result = (|| -> Result<Vec<String>, String> {
                 match change {
                     Change::Delete(i) => {
@@ -204,9 +202,38 @@ impl Manager {
                     }
                     Change::Refresh(i) => {
                         let source = &mut list[i];
-                        source.nodes = fetch(&source.url)?.into();
-                        source.updated = now();
-                        source.retry = 0;
+                        match fetch(&source.url) {
+                            Ok(nodes) => {
+                                source.nodes = nodes.into();
+                                source.updated = now();
+                                source.retry = 0;
+                            }
+                            Err(e) => {
+                                failed.push(i);
+                                return Err(e);
+                            }
+                        }
+                    }
+                    Change::RefreshAll => {
+                        let mut updated_any = false;
+                        for (i, source) in list.iter_mut().enumerate() {
+                            match fetch(&source.url) {
+                                Ok(nodes) => {
+                                    source.nodes = nodes.into();
+                                    source.updated = now();
+                                    source.retry = 0;
+                                    updated_any = true;
+                                }
+                                Err(e) => {
+                                    source.retry = now() + 1800;
+                                    failed.push(i);
+                                    partial_err = Some(e);
+                                }
+                            }
+                        }
+                        if !updated_any {
+                            return Err(partial_err.take().unwrap_or_else(|| "更新失败".into()));
+                        }
                     }
                     Change::Save(i, name, url, hours, icon) => {
                         if name.is_empty() {
@@ -239,12 +266,25 @@ impl Manager {
                 commit(&old, &list)
             })();
             let mut a = UI.get().unwrap().lock().unwrap();
-            if result.is_err() {
-                if let Some(i) = refresh {
-                    a.sub.list[i].retry = now() + 1800;
+            match result {
+                Ok(names) => {
+                    if let Some(e) = partial_err {
+                        a.sub.list = list;
+                        a.sub.result = Some(Err(e));
+                    } else {
+                        a.sub.result = Some(Ok((list, names)));
+                    }
+                }
+                Err(e) => {
+                    let retry_at = now() + 1800;
+                    for i in failed {
+                        if let Some(source) = a.sub.list.get_mut(i) {
+                            source.retry = retry_at;
+                        }
+                    }
+                    a.sub.result = Some(Err(e));
                 }
             }
-            a.sub.result = Some(result.map(|names| (list, names)));
             drop(a);
             unsafe {
                 PostMessageW(win as _, UPDATED, 0, 0);

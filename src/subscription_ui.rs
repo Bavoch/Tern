@@ -11,7 +11,7 @@ const ACTION_Y: i32 = HEIGHT - 30;
 const ACTION_TOP: i32 = ACTION_Y - 17;
 const HIT_TOP: i32 = ACTION_Y - 19;
 const HIT_BOTTOM: i32 = ACTION_Y + 19;
-pub const VISIBLE: usize = ((HEIGHT - 132) / 56) as usize;
+pub const VISIBLE: usize = ((HEIGHT - 84) / 56) as usize;
 const ICON_ID: i32 = 100;
 const ICON_TOP: i32 = 274;
 // Persisted palette indices. Append new icons without reordering existing ones.
@@ -172,11 +172,11 @@ pub fn hit(a: &App, x: i32, y: i32) -> i32 {
         Page::Settings if (120..172).contains(&y) => 20,
         Page::Settings if (180..244).contains(&y) => 6,
         Page::Subscriptions => {
-            if (48..88).contains(&y) {
-                return 21;
+            if a.sub.list.is_empty() {
+                return if (140..180).contains(&y) { 21 } else { -1 };
             }
-            if y >= 96 && y < 96 + 56 * VISIBLE as i32 {
-                let i = (y - 96) / 56;
+            if y >= 48 && y < 48 + 56 * VISIBLE as i32 {
+                let i = (y - 48) / 56;
                 if a.sub.offset + (i as usize) < a.sub.list.len() {
                     return 30 + i * 2 + if x >= 293 { 1 } else { 0 };
                 }
@@ -204,73 +204,131 @@ fn elapsed(t: u64) -> String {
         _ => format!("{} 天前更新", dt / 86400),
     }
 }
+fn active_source_index(a: &App) -> Option<usize> {
+    if a.sub.list.is_empty() {
+        return None;
+    }
+    if a.sub.list.len() == 1 {
+        return Some(0);
+    }
+    let current = actual(&a.state);
+    if !current.is_empty() {
+        let mut cursor = 1usize;
+        for (i, source) in a.sub.list.iter().enumerate() {
+            let end = cursor + source.nodes.len();
+            if a.catalog
+                .all
+                .get(cursor..end)
+                .is_some_and(|slice| slice.iter().any(|name| name == current))
+            {
+                return Some(i);
+            }
+            cursor = end;
+        }
+    }
+    a.catalog
+        .scope
+        .checked_sub(1)
+        .filter(|&i| i < a.sub.list.len())
+}
 pub unsafe fn paint(a: &App, g: &Paint) {
     let sub = &a.sub;
     let h = a.hover;
     let note = if sub.failure { 0xff857b } else { GRAY };
     if a.page == Page::Subscriptions {
         g.label("订阅管理", (150, 24, 110), 15, true, INK, false);
-        g.card(12, 48, 336, 40, h == 21);
-        g.icon('\u{E710}', 35, 68, 15, INK);
-        g.label("添加订阅", (54, 68, 180), 14, false, INK, false);
-        for (i, s) in sub.list.iter().skip(sub.offset).take(VISIBLE).enumerate() {
-            let y = 121 + i as i32 * 56;
-            let id = 30 + i as i32 * 2;
-            g.card(12, y - 25, 336, 50, h == id);
-            g.source_icon(s.icon.unwrap_or_default(), 35, y, 18);
-            g.label(&s.name, (55, y - 10, 207), 14, false, INK, false);
-            let info = if s.retry > now() {
-                "更新失败".into()
-            } else {
-                elapsed(s.updated)
-            };
-            let mode = if s.hours == 0 {
-                "手动".into()
-            } else {
-                format!("每 {} 小时", s.hours)
-            };
-            g.label(
-                &format!("{} 个节点 · {info} · {mode}", s.nodes.len()),
-                (55, y + 11, 210),
-                12,
-                false,
-                GRAY,
-                false,
-            );
-            g.icon('\u{E70F}', 275, y, 14, GRAY);
-            if h == id + 1 {
-                g.surface(299, y - 16, 34, 32, false)
-            }
-            g.icon(
-                '\u{E72C}',
-                316,
-                y,
-                16,
-                if sub.working { MUTED } else { INK },
-            );
-        }
         if sub.list.is_empty() {
-            g.label(
-                "添加订阅后即可选择节点",
-                (104, 123, 238),
-                13,
-                false,
-                GRAY,
-                false,
-            )
-        }
-        if sub.list.len() > VISIBLE {
-            let track = 56 * VISIBLE as i32;
-            let thumb = (track * VISIBLE as i32 / sub.list.len() as i32).max(16);
-            let pos = (track - thumb) * sub.offset as i32 / (sub.list.len() - VISIBLE) as i32;
-            g.rect(352, 96 + pos, 3, thumb, 2, 0x646464)
-        }
-        let status = if sub.note.is_empty() {
-            "点击订阅编辑，点击右侧图标更新"
+            g.card(12, 48, 336, 84, false);
+            g.label("暂无订阅", (148, 90, 80), 13, false, GRAY, false);
+            g.card(12, 140, 336, 40, h == 21);
+            g.icon('\u{E710}', 35, 160, 15, INK);
+            g.label("添加订阅", (54, 160, 180), 14, false, INK, false);
         } else {
-            &sub.note
-        };
-        g.label(status, (20, HEIGHT - 20, 324), 12, false, note, false);
+            if sub.list.len() > 1 {
+                if h == 25 {
+                    g.surface(242, 8, 32, 32, false)
+                }
+                g.icon(
+                    '\u{E72C}',
+                    258,
+                    24,
+                    16,
+                    if sub.working {
+                        MUTED
+                    } else if h == 25 {
+                        INK
+                    } else {
+                        GRAY
+                    },
+                );
+            }
+            if h == 21 {
+                g.surface(278, 8, 32, 32, false)
+            }
+            g.icon('\u{E710}', 294, 24, 16, if h == 21 { INK } else { GRAY });
+            let active = active_source_index(a);
+            for (i, s) in sub.list.iter().skip(sub.offset).take(VISIBLE).enumerate() {
+                let source_index = sub.offset + i;
+                let y = 73 + i as i32 * 56;
+                let id = 30 + i as i32 * 2;
+                let failed = s.retry > now();
+                g.card(12, y - 25, 336, 50, h == id);
+                g.source_icon(s.icon.unwrap_or_default(), 35, y, 18);
+                let name_x = if active == Some(source_index) {
+                    g.rect(55, y - 13, 6, 6, 3, 0x4da3ff);
+                    67
+                } else {
+                    55
+                };
+                g.label(
+                    &s.name,
+                    (name_x, y - 10, 290 - name_x),
+                    14,
+                    false,
+                    INK,
+                    false,
+                );
+                let meta = if failed {
+                    format!("{} 个节点 · 更新失败", s.nodes.len())
+                } else if s.hours == 0 {
+                    format!("{} 个节点 · {}", s.nodes.len(), elapsed(s.updated))
+                } else {
+                    format!(
+                        "{} 个节点 · {} · 每 {} 小时",
+                        s.nodes.len(),
+                        elapsed(s.updated),
+                        s.hours
+                    )
+                };
+                g.label(
+                    &meta,
+                    (55, y + 11, 235),
+                    12,
+                    false,
+                    if failed { 0xff857b } else { GRAY },
+                    false,
+                );
+                if h == id + 1 {
+                    g.surface(299, y - 16, 34, 32, false)
+                }
+                g.icon(
+                    '\u{E72C}',
+                    316,
+                    y,
+                    16,
+                    if sub.working { MUTED } else { INK },
+                );
+            }
+            if sub.list.len() > VISIBLE {
+                let track = 56 * VISIBLE as i32;
+                let thumb = (track * VISIBLE as i32 / sub.list.len() as i32).max(16);
+                let pos = (track - thumb) * sub.offset as i32 / (sub.list.len() - VISIBLE) as i32;
+                g.rect(352, 48 + pos, 3, thumb, 2, 0x646464)
+            }
+        }
+        if !sub.note.is_empty() {
+            g.label(&sub.note, (20, HEIGHT - 20, 324), 12, false, note, false);
+        }
     } else {
         let editing = sub.index < sub.list.len();
         g.label(
@@ -315,28 +373,30 @@ pub unsafe fn paint(a: &App, g: &Paint) {
             }
             g.source_icon(i, x, y, 20);
         }
-        let status = if sub.confirm {
-            "再次点击确认删除，此操作无法撤销"
-        } else if sub.note.is_empty() {
-            "支持含 proxies 列表的 Clash YAML 订阅"
-        } else {
-            &sub.note
-        };
-        g.label(
-            status,
-            (18, 398, 326),
-            12,
-            false,
-            if sub.confirm { 0xff857b } else { note },
-            false,
-        );
+        if sub.confirm || !sub.note.is_empty() {
+            let status = if sub.confirm {
+                "再次点击确认删除，此操作无法撤销"
+            } else {
+                &sub.note
+            };
+            g.label(
+                status,
+                (18, 398, 326),
+                12,
+                false,
+                if sub.confirm { 0xff857b } else { note },
+                false,
+            );
+        }
         if editing {
-            if h == 24 {
+            if sub.confirm {
+                g.rect(12, ACTION_TOP, 112, 34, 8, 0x3b2224);
+            } else if h == 24 {
                 g.surface(12, ACTION_TOP, 104, 34, false)
             }
             g.label(
                 if sub.confirm {
-                    "确认删除"
+                    "再次点击删除"
                 } else {
                     "删除订阅"
                 },
@@ -393,7 +453,7 @@ pub unsafe fn action(w: HWND, id: i32) {
             navigate(w, Page::Subscriptions);
             return;
         }
-        21 | 30..=41 => {
+        21 | 30..=45 => {
             let i = if id == 21 {
                 sub.list.len()
             } else {
@@ -413,6 +473,9 @@ pub unsafe fn action(w: HWND, id: i32) {
                 navigate(w, Page::Editor);
                 return;
             }
+        }
+        25 if sub.list.len() > 1 => {
+            sub.start(w, Change::RefreshAll);
         }
         id if (ICON_ID..ICON_ID + ICONS.len() as i32).contains(&id) => {
             sub.confirm = false;

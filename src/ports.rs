@@ -6,6 +6,19 @@ mod policy;
 pub use policy::{candidates, DEFAULT};
 static ACTIVE: AtomicU16 = AtomicU16::new(0);
 static CONTROL: OnceLock<u16> = OnceLock::new();
+#[cfg(debug_assertions)]
+pub fn attach(pid: u32, port: u16) -> Option<()> {
+    if port != 0
+        && !(candidates().any(|p| p == port)
+            && enhanced::port_listener(pid, port)
+            && enhanced::udp_listener(pid, port)
+            && enhanced::socks_ready(port))
+    {
+        return None;
+    }
+    ACTIVE.store(port, Ordering::Release);
+    Some(())
+}
 pub fn active() -> u16 {
     ACTIVE.load(Ordering::Acquire)
 }

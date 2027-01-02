@@ -1,3 +1,4 @@
+pub mod quality;
 use serde_json::{json, Value};
 use std::hash::{DefaultHasher, Hash, Hasher};
 #[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
@@ -51,7 +52,7 @@ pub fn clean(nodes: &mut Vec<Value>) {
             && n["type"].is_string()
     });
 }
-fn merged(list: &[Source]) -> Vec<Value> {
+pub fn merged(list: &[Source]) -> Vec<Value> {
     let mut used: std::collections::HashSet<String> = [
         "Auto",
         "Route",

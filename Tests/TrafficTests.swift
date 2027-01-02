@@ -4,6 +4,32 @@ import XCTest
 @testable import Tern
 
 final class TrafficTests: XCTestCase {
+  @MainActor func testReopenKeepsLastSampleUntilFreshData() {
+    let model = Model()
+    model.port = 7890
+    let traffic = PanelTraffic(model)
+    let rate = TrafficRate(up: 1536, down: 1048576)
+    traffic.receive(rate)
+    traffic.pause()
+    model.port = 7890
+    XCTAssertEqual(traffic.reading, .sample(rate))
+    traffic.receive(nil)
+    XCTAssertEqual(traffic.reading, .retrying)
+    traffic.pause()
+    XCTAssertEqual(traffic.reading, .sample(rate))
+    let idle = TrafficRate(up: 0, down: 0)
+    traffic.receive(idle)
+    XCTAssertEqual(traffic.reading, .sample(idle))
+    traffic.receive(rate)
+    traffic.pause()
+    model.port = nil
+    model.port = 7890
+    XCTAssertEqual(traffic.reading, .waiting)
+    traffic.receive(rate)
+    model.port = 7891
+    XCTAssertEqual(traffic.reading, .waiting)
+  }
+
   @MainActor func testRates() throws {
     let sample = try JSONDecoder().decode(
       TrafficRate.self, from: Data(#"{"up":1536,"down":1048576}"#.utf8))
@@ -17,12 +43,16 @@ final class TrafficTests: XCTestCase {
     for key in [\TrafficRate.up, \TrafficRate.down] {
       XCTAssertEqual(disconnected.display(key).number, "0.0")
       XCTAssertEqual(disconnected.display(key).unit, "KB/s")
-      XCTAssertEqual(TrafficReading.home(connected: true, reading: .waiting).display(key).number, "采样中…")
+      let waiting = TrafficReading.home(connected: true, reading: .waiting).display(key)
+      XCTAssertEqual(waiting.number, "0.0")
+      XCTAssertEqual(waiting.unit, "KB/s")
       XCTAssertEqual(TrafficReading.retrying.display(key).number, "重连中…")
     }
     let width = PanelLayout.width - 2 * PanelLayout.inset
-    let view = NSHostingView(rootView: TrafficCards(reading: .sample(sample)).frame(width: width))
-    XCTAssertEqual(view.fittingSize, CGSize(width: width, height: PanelLayout.rates))
+    for reading in [TrafficReading.waiting, .sample(sample), .retrying] {
+      let view = NSHostingView(rootView: TrafficCards(reading: reading).frame(width: width))
+      XCTAssertEqual(view.fittingSize, CGSize(width: width, height: PanelLayout.rates))
+    }
   }
 
   @MainActor func testStream() async throws {

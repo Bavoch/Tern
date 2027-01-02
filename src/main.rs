@@ -1,12 +1,18 @@
 #![windows_subsystem = "windows"]
+mod connection_layout;
 mod controller;
+#[cfg(debug_assertions)]
+mod dev_host;
 mod enhanced;
+mod monitor;
 mod ports;
 mod subscription_ui;
 mod subscriptions;
 mod tabs;
 #[cfg(test)]
 mod test_core;
+mod tooltip;
+use connection_layout::ConnectionLayout;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -406,10 +412,48 @@ enum Page {
     Subscriptions,
     Editor,
 }
+enum CoreHandle {
+    Owned(Child),
+    #[cfg(debug_assertions)]
+    Remote(u32),
+}
+impl CoreHandle {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Owned(c) => c.id(),
+            #[cfg(debug_assertions)]
+            Self::Remote(pid) => *pid,
+        }
+    }
+    fn stopped(&mut self) -> bool {
+        match self {
+            Self::Owned(c) => matches!(c.try_wait(), Ok(Some(_))),
+            #[cfg(debug_assertions)]
+            Self::Remote(pid) => unsafe {
+                let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, *pid);
+                if handle.is_null() {
+                    return true;
+                }
+                let stopped = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+                CloseHandle(handle);
+                stopped
+            },
+        }
+    }
+    fn close(&mut self) {
+        match self {
+            Self::Owned(c) => {
+                let _ = c.kill();
+            }
+            #[cfg(debug_assertions)]
+            Self::Remote(_) => {}
+        }
+    }
+}
 struct App {
     sub: Manager,
     catalog: tabs::Catalog,
-    child: Child,
+    child: CoreHandle,
     names: Vec<String>,
     page: Page,
     start: usize,
@@ -425,7 +469,7 @@ struct App {
     err: String,
     testing: bool,
     // Last painted latency label and button positions, shared by hit testing and animation.
-    speed_positions: std::cell::Cell<(i32, i32)>,
+    connection_layout: std::cell::Cell<ConnectionLayout>,
     batch: Batch,
     check_delays: bool,
     pressed: Option<String>,
@@ -1155,6 +1199,10 @@ impl App {
                 9
             } else if self.page == Page::Nodes && x >= 278 {
                 8
+            } else if self.page == Page::Subscriptions && !self.sub.list.is_empty() && x >= 278 {
+                21
+            } else if self.page == Page::Subscriptions && self.sub.list.len() > 1 && x >= 242 {
+                25
             } else {
                 0
             };
@@ -1182,14 +1230,7 @@ impl App {
             };
         }
         match y {
-            48..=109 if (12..=347).contains(&x) => {
-                let (delay_x, button_x) = self.speed_positions.get();
-                if (delay_x - 5..button_x + 16).contains(&x) && (61..97).contains(&y) {
-                    3
-                } else {
-                    2
-                }
-            }
+            48..=109 => self.connection_layout.get().hit(x, y),
             SWITCH_TOP..SWITCH_BOTTOM if (12..=347).contains(&x) => 4,
             _ if x >= 280 && (FOOTER_Y - 17..FOOTER_Y + 17).contains(&y) => 7,
             _ => -1,
@@ -1199,7 +1240,7 @@ impl App {
     unsafe fn paint_connection(&self, g: &Paint) {
         let h = self.hover;
         // Connection and latency share a surface but keep separate click targets.
-        g.card(12, 48, 336, 62, h == 2);
+        g.card(12, 48, 336, 62, false);
         g.icon('\u{E774}', 37, 79, 22, 0x91baff);
         let name = if self.names.len() == 1 {
             "添加订阅"
@@ -1216,13 +1257,28 @@ impl App {
             self.delay.clone()
         };
         let delay_width = g.label_width(&delay, 14, true).min(78);
-        let name_width = g
-            .label_width(name, 14, false)
-            .min(294 - 59 - 10 - delay_width - 20);
-        let delay_x = 59 + name_width + 10;
-        let button_x = delay_x + delay_width + 20;
-        self.speed_positions.set((delay_x, button_x));
-        g.label(name, (59, 79, name_width), 14, false, INK, false);
+        let layout = ConnectionLayout::new(g.label_width(name, 14, false), delay_width);
+        self.connection_layout.set(layout);
+        if h == 2 {
+            g.surface(
+                ConnectionLayout::LEFT,
+                ConnectionLayout::TOP,
+                layout.right() - ConnectionLayout::LEFT,
+                ConnectionLayout::HEIGHT,
+                false,
+            );
+        }
+        g.label(
+            name,
+            (ConnectionLayout::NAME_X, 79, layout.name_width),
+            14,
+            false,
+            INK,
+            false,
+        );
+        g.mark(layout.right() - 12, 79, 1, GRAY);
+        let delay_x = layout.delay_x;
+        let button_x = layout.button_x;
         g.label(
             &delay,
             (delay_x, 79, delay_width),
@@ -1232,7 +1288,6 @@ impl App {
             false,
         );
         g.speed_button(button_x, 79, h == 3, self.testing || self.busy(), false);
-        g.mark(326, 79, 1, GRAY);
     }
     unsafe fn paint_rates(&self, g: &Paint) {
         for (x, label, value, down, color) in [
@@ -1295,7 +1350,7 @@ impl App {
     fn spinner(&self) -> Option<(i32, i32, u32, RECT)> {
         let (x, y, bg) = match self.page {
             Page::Home if self.testing || self.busy() => (
-                self.speed_positions.get().1,
+                self.connection_layout.get().button_x,
                 79,
                 if self.hover == 2 { 0x303030 } else { 0x232323 },
             ),
@@ -1390,7 +1445,7 @@ impl App {
                 g.enhanced_icon(36, 212);
                 g.label("增强模式", (56, 201, 180), 14, false, INK, false);
                 g.label(
-                    "让更多应用和游戏使用代理",
+                    "让忽略系统代理的应用和游戏也能走代理",
                     (56, 223, 224),
                     12,
                     false,
@@ -1437,10 +1492,14 @@ impl App {
                 let is_auto = self.start + i == 0;
                 let y = LIST_TOP + ROW / 2 + ROW * i as i32;
                 let sel = self.state.selected("Route") == n;
-                if is_auto {
-                    g.card(10, LIST_TOP - 2, 340, ROW + 4, h == 10);
-                } else if sel || h == 10 + i as i32 {
-                    g.surface(10, y - 16, 340, 32, sel)
+                let hovered = h == 10 + i as i32;
+                if sel {
+                    let fill = if hovered { 0x345d88 } else { 0x274c75 };
+                    g.rect(10, y - 16, 340, 32, 10, fill);
+                } else if is_auto {
+                    g.card(10, LIST_TOP - 2, 340, ROW + 4, hovered);
+                } else if hovered {
+                    g.surface(10, y - 16, 340, 32, false);
                 }
                 if sel {
                     g.mark(26, y, 2, INK)
@@ -1460,7 +1519,7 @@ impl App {
                 } else {
                     42
                 };
-                g.label(title, (text_x, y, 248 - text_x), 14, false, INK, false);
+                g.label(title, (text_x, y, 248 - text_x), 14, sel, INK, false);
                 let node = if is_auto { self.state.selected(n) } else { n };
                 let color = match latency(&self.state, node) {
                     Some(0) => 0xff453a,
@@ -1479,7 +1538,13 @@ impl App {
                     (250, y, 73),
                     13,
                     false,
-                    if d == "超时" { MUTED } else { GRAY },
+                    if sel {
+                        INK
+                    } else if d == "超时" {
+                        MUTED
+                    } else {
+                        GRAY
+                    },
                     true,
                 );
             }
@@ -1606,6 +1671,7 @@ unsafe fn resize_panel(w: HWND, page: Page, scale: f32) {
 }
 
 unsafe fn navigate(w: HWND, page: Page) {
+    tooltip::hide(w);
     let mut a = UI.get().unwrap().lock().unwrap();
     let previous = a.page;
     a.page = page;
@@ -1668,7 +1734,9 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
         }
+        WM_TIMER if k == tooltip::TIMER => tooltip::show(w),
         0x02A3 => {
+            tooltip::hide(w);
             ui.lock().unwrap().hover = -1;
             InvalidateRect(w, null(), 0);
         }
@@ -1685,6 +1753,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_SHOWWINDOW => {
             if k == 0 {
+                tooltip::hide(w);
                 KillTimer(w, SPEED_TIMER);
                 release_graphics()
             }
@@ -1738,6 +1807,9 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
             EndPaint(w, &ps);
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL => {
+            if m != WM_MOUSEMOVE {
+                tooltip::hide(w);
+            }
             if m == WM_LBUTTONDOWN {
                 // Changing focus can synchronously dispatch messages to the parent.
                 // Do this before taking the UI lock.
@@ -1769,6 +1841,9 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
                     if hit > 0 { IDC_HAND } else { IDC_ARROW },
                 ));
                 a.redraw_hover(w, prev);
+                let page = a.page;
+                drop(a);
+                tooltip::hover(w, page, hit);
                 return 0;
             } else if m == WM_LBUTTONDOWN {
                 a.pressed = if a.page == Page::Nodes && (10..1000).contains(&hit) {
@@ -1810,7 +1885,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
                     return 0;
                 }
                 let id = hit;
-                if a.changing && id != 1 && id != 2 {
+                if id < 0 || (a.changing && id != 1 && id != 2) {
                     return 0;
                 }
                 a.err.clear();
@@ -1926,24 +2001,14 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
         }
         #[cfg(debug_assertions)]
         WM_TIMER if k == DEV_RELOAD_TIMER => {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/dev/reload");
-            if path.exists() {
+            if std::env::current_exe().is_ok_and(|p| p.with_file_name("Tern.pending").is_file()) {
                 let a = ui.lock().unwrap();
-                if a.changing
-                    || a.tunnel
-                    || a.proxy_on
-                    || ports::active() != 0
-                    || a.sub.working
-                    || a.page == Page::Editor
-                    || a.testing
-                    || a.busy()
-                {
+                if a.changing || a.sub.working || a.page == Page::Editor || a.testing || a.busy() {
                     return 0;
                 }
+                dev_host::request_reload(a.tunnel);
                 drop(a);
-                if fs::remove_file(path).is_ok() {
-                    DestroyWindow(w);
-                }
+                DestroyWindow(w);
             }
         }
         WM_TIMER if k == SPEED_TIMER => {
@@ -1976,7 +2041,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_TIMER if k == 1 => {
             let mut a = ui.lock().unwrap();
-            if let Ok(Some(_)) = a.child.try_wait() {
+            if a.child.stopped() {
                 if owned() {
                     let _ = proxy(false);
                 }
@@ -2004,7 +2069,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, k: WPARAM, l: LPARAM) -> LRESULT
         WM_DESTROY => {
             release_graphics();
             tray(w, NIM_DELETE);
-            let _ = ui.lock().unwrap().child.kill();
+            ui.lock().unwrap().child.close();
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(w, m, k, l),
@@ -2041,9 +2106,16 @@ fn main() {
             }
             return;
         }
-        recover_proxy();
+        #[cfg(debug_assertions)]
+        let attached = dev_host::attached();
+        #[cfg(not(debug_assertions))]
+        let attached = false;
+        if !attached {
+            recover_proxy();
+        }
         let list = match subscriptions::load() {
             Ok(v) => v,
+            Err(_) if attached => std::process::exit(1),
             Err(e) => {
                 MessageBoxW(
                     null_mut(),
@@ -2054,17 +2126,35 @@ fn main() {
                 return;
             }
         };
-        let (child, names) = match core(&list) {
-            Ok(x) => x,
-            Err(e) => {
-                MessageBoxW(
-                    null_mut(),
-                    wide(&e).as_ptr(),
-                    wide("Tern").as_ptr(),
-                    MB_ICONERROR,
-                );
-                return;
-            }
+        #[cfg(debug_assertions)]
+        let session = if attached {
+            Some(dev_host::attach(&list).unwrap_or_else(|| std::process::exit(1)))
+        } else {
+            None
+        };
+        #[cfg(not(debug_assertions))]
+        let session = None;
+        let (child, names, tunnel) = match session {
+            Some(s) => s,
+            None => match core(&list) {
+                Ok((child, names)) => {
+                    #[cfg(debug_assertions)]
+                    if dev_host::supervisor() {
+                        let _ = dev_host::run(child);
+                        return;
+                    }
+                    (CoreHandle::Owned(child), names, false)
+                }
+                Err(e) => {
+                    MessageBoxW(
+                        null_mut(),
+                        wide(&e).as_ptr(),
+                        wide("Tern").as_ptr(),
+                        MB_ICONERROR,
+                    );
+                    return;
+                }
+            },
         };
         let (tx, rx) = channel();
         let scale = GetDpiForSystem() as f32 / 96.;
@@ -2080,13 +2170,13 @@ fn main() {
             hover: -1,
             tx,
             state: Snapshot::default(),
-            proxy_on: owned(),
+            proxy_on: owned() || tunnel,
             enhanced: enhanced::preference(),
             changing: false,
-            tunnel: false,
+            tunnel,
             err: String::new(),
             testing: false,
-            speed_positions: std::cell::Cell::default(),
+            connection_layout: std::cell::Cell::default(),
             batch: Batch::Idle,
             check_delays: false,
             pressed: None,
@@ -2124,14 +2214,18 @@ fn main() {
             null(),
         );
         if w.is_null() {
+            if attached {
+                std::process::exit(1);
+            }
             return;
         }
         round_panel(w, width, height, scale);
+        tooltip::init(w);
         tray(w, NIM_ADD);
         SetTimer(w, 1, 3000, None);
         schedule_refresh(w, &UI.get().unwrap().lock().unwrap().sub.list);
         #[cfg(debug_assertions)]
-        if std::env::var_os("TERN_DEV_RELOAD").is_some() {
+        if attached {
             SetTimer(w, DEV_RELOAD_TIMER, 500, None);
         }
         if !startup {
@@ -2140,6 +2234,7 @@ fn main() {
         }
         let id = w as isize;
         std::thread::spawn(move || worker(rx, id));
+        std::thread::spawn(monitor::watch);
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if sui::key(w, &msg) {
@@ -2147,6 +2242,10 @@ fn main() {
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        #[cfg(debug_assertions)]
+        if attached {
+            std::process::exit(dev_host::exit_code());
         }
     }
 }

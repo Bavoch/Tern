@@ -35,28 +35,64 @@ struct Source: Codable, Identifiable {
   var unsupported: Bool?
   var usage: SubscriptionUsage?
 
-  func fetch() throws -> Source { try load(verge: false) }
-  // Only local Verge imports stored a rule prefix. Never match an arbitrary URL subscription.
-  static func restoringProfile(
-    in sources: [Source], read: () throws -> Source
-  ) -> [Source]? {
-    guard sources.contains(where: { $0.prefix != nil && $0.network == nil }),
-      let local = try? read(), !local.address.isEmpty, let network = local.network,
-      let index = sources.firstIndex(where: {
-        $0.prefix != nil && $0.network == nil && $0.address == local.address
-      })
-    else { return nil }
-    var restored = sources
-    restored[index].network = network
-    return restored
+  func updatedLabel(at now: Date) -> String {
+    guard updated > .distantPast else { return "" }
+    let dt = max(0, Int(now.timeIntervalSince(updated)))
+    switch dt {
+    case 0..<60: return "刚刚更新"
+    case 60..<3600: return "\(dt / 60) 分钟前更新"
+    case 3600..<86_400: return "\(dt / 3600) 小时前更新"
+    default: return "\(dt / 86_400) 天前更新"
+    }
   }
 
-  static var vergeAvailable: Bool {
-    FileManager.default.fileExists(
-      atPath: URL.applicationSupportDirectory
-        .appendingPathComponent("io.github.clash-verge-rev.clash-verge-rev/profiles.yaml").path)
+  func metaLabel(nodes: Int, failed: Bool, at now: Date) -> String {
+    var parts = ["\(nodes) 个节点"]
+    if failed {
+      parts.append("更新失败")
+    } else {
+      let elapsed = updatedLabel(at: now)
+      if !elapsed.isEmpty { parts.append(elapsed) }
+    }
+    if hours > 0 { parts.append("每 \(hours) 小时") }
+    return parts.joined(separator: " · ")
   }
-  static func fromVerge() throws -> Source { try Source().load(verge: true) }
+
+  func fetch() throws -> Source {
+    guard let url = URL(string: address), url.scheme == "https", url.host != nil, !name.isEmpty
+    else { throw Failure("请填写名称和 HTTPS 地址") }
+    let p = Process()
+    let input = Pipe()
+    let output = Pipe()
+    p.executableURL = try Self.python()
+    p.arguments = ["-B", "-E", "-s", root.appendingPathComponent("import.py").path, "--mac"]
+    p.standardInput = input
+    p.standardOutput = output
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    try input.fileHandleForWriting.write(contentsOf: Data(address.utf8))
+    try input.fileHandleForWriting.close()
+    let bytes = output.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    switch p.terminationStatus {
+    case 0: break
+    case 3: throw Failure("下载失败，请检查网络和订阅地址")
+    case 4: throw Failure("请使用含 proxies 的 Clash YAML 订阅")
+    default: throw Failure("请安装 Python 3 和 PyYAML")
+    }
+    var next = self
+    guard let payload = try JSONSerialization.jsonObject(with: bytes) as? Object,
+      let nodes = payload["nodes"] as? [Object]
+    else { throw Failure("订阅格式不正确") }
+    next.rules = payload["rules"] as? [String]
+    next.unsupported = payload["unsupported"] as? Bool
+    next.data = try JSONSerialization.data(withJSONObject: nodes)
+    next.updated = Date()
+    let sampled = (payload["sampled"] as? Double).map(Date.init(timeIntervalSince1970:))
+    next.usage = SubscriptionUsage(fields: payload["usage"] as? [String: Int64] ?? [:],
+      names: nodes.compactMap { $0["name"] as? String }, sampled: sampled ?? next.updated)
+    return next
+  }
 
   static func python() throws -> URL {
     let system = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
@@ -74,60 +110,6 @@ struct Source: Codable, Identifiable {
       if check.terminationStatus == 0 { return URL(fileURLWithPath: path) }
     }
     throw Failure("未找到可用的 Python 3 和 PyYAML，请按 README 准备订阅依赖")
-  }
-
-  private func load(verge: Bool) throws -> Source {
-    if !verge {
-      guard let url = URL(string: address), url.scheme == "https", url.host != nil, !name.isEmpty
-      else { throw Failure("请填写名称和 HTTPS 地址") }
-    }
-    let p = Process()
-    let input = Pipe()
-    let output = Pipe()
-    p.executableURL = try Self.python()
-    p.arguments =
-      ["-B", "-E", "-s", root.appendingPathComponent("import.py").path, "--mac"]
-      + (verge ? ["--verge"] : [])
-    p.standardInput = input
-    p.standardOutput = output
-    p.standardError = FileHandle.nullDevice
-    try p.run()
-    try input.fileHandleForWriting.write(contentsOf: Data(address.utf8))
-    try input.fileHandleForWriting.close()
-    let bytes = output.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    switch p.terminationStatus {
-    case 0: break
-    case 3: throw Failure("下载失败，请检查网络和订阅地址")
-    case 6: throw Failure("当前订阅的节点或规则与 Clash Verge 生效配置不一致，请更新后再导入")
-    case 5: throw Failure("请在 Clash Verge 中选择已生效的 HTTPS 订阅")
-    case 4: throw Failure("请使用含 proxies 的 Clash YAML 订阅")
-    default: throw Failure("请安装 Python 3 和 PyYAML")
-    }
-    var next = self
-    guard let payload = try JSONSerialization.jsonObject(with: bytes) as? Object,
-      let nodes = payload["nodes"] as? [Object]
-    else { throw Failure("订阅格式不正确") }
-    if verge {
-      guard let url = payload["address"] as? String, let title = payload["name"] as? String
-      else { throw Failure("未找到当前订阅") }
-      next.address = url
-      next.name = title
-      next.prefix = payload["prefix"] as? [String]
-      if let profile = payload["network"] as? Object {
-        next.network = try JSONDecoder().decode(
-          ConnectionProfile.self, from: JSONSerialization.data(withJSONObject: profile))
-      }
-      next.hours = 24
-    }
-    next.rules = payload["rules"] as? [String]
-    next.unsupported = payload["unsupported"] as? Bool
-    next.data = try JSONSerialization.data(withJSONObject: nodes)
-    next.updated = Date()
-    let sampled = (payload["sampled"] as? Double).map(Date.init(timeIntervalSince1970:))
-    next.usage = SubscriptionUsage(fields: payload["usage"] as? [String: Int64] ?? [:],
-      names: nodes.compactMap { $0["name"] as? String }, sampled: sampled ?? next.updated)
-    return next
   }
 }
 

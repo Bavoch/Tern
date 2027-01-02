@@ -31,7 +31,8 @@ jobs:
       - name: Check native code and run tests
         run: |
           clang -Wall -Wextra -Werror -fsyntax-only -IPortCheck/include PortCheck/*.c Guard/main.c
-          bash -n Support/build-app.sh
+          bash -n Support/build-app.sh scripts/dev.sh
+          python3 Support/test-live-panel.py
           swift test -c release -Xswiftc -warnings-as-errors
 
   windows:
@@ -51,6 +52,7 @@ jobs:
           Get-ChildItem core -Filter '*.exe' -Recurse | Move-Item -Destination mihomo.exe
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --bin Tern dev_host::tests -- --test-threads=1
       - run: cargo test --locked --release -- --test-threads=1
       - name: Build and smoke-test the Windows release
         if: startsWith(github.ref, 'refs/tags/v')

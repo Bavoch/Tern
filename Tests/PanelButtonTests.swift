@@ -11,7 +11,7 @@ final class PanelButtonTests: XCTestCase {
     func examples(_ phase: PanelButtonPhase, disabled: Bool = false) -> some View {
       VStack(spacing: PanelLayout.gap) {
         Button {} label: { Image(systemName: "gearshape").font(PanelLayout.actionIcon) }
-          .buttonStyle(PanelButtonStyle(.icon))
+          .panelIconButton("设置")
         Panel(m: model).row("香港 01", "香港 01")
         Button("退出") {}.buttonStyle(PanelButtonStyle(.text))
         Button("删除", role: .destructive) {}.buttonStyle(PanelButtonStyle(.text))
@@ -54,6 +54,42 @@ final class PanelButtonTests: XCTestCase {
         }.padding(.top, PanelLayout.inset)
         let url = URL(fileURLWithPath: dir).appendingPathComponent(dark ? "buttons.png" : "buttons-light.png")
         try render(chart).representation(using: .png, properties: [:])?.write(to: url)
+      }
+    }
+  }
+}
+
+extension PanelButtonTests {
+  @MainActor func testNodeSelectionContrast() throws {
+    _ = NSApplication.shared
+    let model = Model()
+    model.delay = ["a": 340, "Auto": 401, "b": 561]
+    for dark in [true, false] {
+      let chart = VStack(spacing: PanelLayout.gap) {
+        Panel(m: model).row("a", "新加坡1|高速下载|移动优化")
+        Panel(m: model).row("Auto", "美国洛杉矶-hy2")
+        Panel(m: model).row("b", "香港 02 HKT").environment(\.panelButtonPhase, .hover)
+      }.frame(width: PanelLayout.width - 4 * PanelLayout.inset)
+        .padding(PanelLayout.inset)
+        .background(Color(nsColor: .windowBackgroundColor))
+      let host = NSHostingView(rootView: chart)
+      host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      host.setFrameSize(host.fittingSize)
+      host.layoutSubtreeIfNeeded()
+      let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: rep)
+      let x = rep.pixelsWide * 2 / 3
+      let y = rep.pixelsHigh / 2
+      let step = Int((PanelLayout.row + PanelLayout.gap) * CGFloat(rep.pixelsHigh) / rep.size.height)
+      for line in [y - step, y, y + step] {
+        let pixel = try XCTUnwrap(rep.colorAt(x: x, y: line)?.usingColorSpace(.sRGB))
+        let blue = pixel.blueComponent - pixel.redComponent
+        if line == y { XCTAssertGreaterThan(blue, 0.10) }
+        else { XCTAssertLessThan(blue, 0.05) }
+      }
+      if let dir = ProcessInfo.processInfo.environment["TERN_PREVIEW"] {
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(dark ? "dark.png" : "light.png")
+        try rep.representation(using: .png, properties: [:])?.write(to: url)
       }
     }
   }

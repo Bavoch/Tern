@@ -7,8 +7,14 @@ expected=$(awk -F '"' '/let pinnedDigest = / {print $(NF-1)}' BridgeKit/Contract
 [[ ${#expected} == 64 && $(shasum -a 256 mihomo | cut -d' ' -f1) == "$expected" ]] || { echo 'Mihomo 校验失败' >&2; exit 1; }
 python=${TERN_PYTHON:-.venv/bin/python3}
 yaml=$("$python" -c 'import pathlib,yaml; print(pathlib.Path(yaml.__file__).parent)')
-swift build -c release
-bin=$(swift build -c release --show-bin-path)
+configuration=release
+if [[ ${1:-} == --development ]]; then
+  [[ $identity == - ]] || { echo '开发宿主仅支持本机调试签名' >&2; exit 1; }
+  configuration=debug
+  TERN_OUTPUT_DIR="$PWD/.build/development"
+fi
+swift build -c "$configuration"
+bin=$(swift build -c "$configuration" --show-bin-path)
 mkdir -p .build
 stage=$(mktemp -d "$PWD/.build/package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -43,7 +49,12 @@ for part in TernGuard mihomo TernBridge; do
   if [[ $part == TernBridge ]]; then id=app.tern.mac.bridge; fi
   codesign "${flags[@]}" --identifier "$id" "$m/$part"
 done
-codesign "${flags[@]}" --identifier app.tern.mac "$app"
+if [[ $configuration == debug ]]; then
+  # Match SwiftPM's local debug host for loading independently built SwiftUI modules.
+  codesign --force --sign - --identifier app.tern.mac "$app"
+else
+  codesign "${flags[@]}" --identifier app.tern.mac "$app"
+fi
 codesign --verify --strict --deep "$app"
 if [[ $identity != - ]]; then
   gzip -dc "$r/bridge.gz" | cmp - mihomo

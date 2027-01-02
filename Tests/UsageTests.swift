@@ -30,4 +30,18 @@ final class UsageTests: XCTestCase {
     XCTAssertEqual(cycle?.fraction, 1)
     XCTAssertEqual(cycle?.resetLabel(at: .now), "每月20日重置")
   }
+
+  func testSourceMetaLabel() {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    var source = Source(name: "A", hours: 0, updated: now.addingTimeInterval(-30))
+    XCTAssertEqual(source.metaLabel(nodes: 12, failed: false, at: now), "12 个节点 · 刚刚更新")
+    source.hours = 24
+    source.updated = now.addingTimeInterval(-180)
+    XCTAssertEqual(source.metaLabel(nodes: 12, failed: false, at: now), "12 个节点 · 3 分钟前更新 · 每 24 小时")
+    source.updated = now.addingTimeInterval(-7200)
+    XCTAssertEqual(source.metaLabel(nodes: 8, failed: false, at: now), "8 个节点 · 2 小时前更新 · 每 24 小时")
+    source.updated = now.addingTimeInterval(-172_800)
+    XCTAssertEqual(source.metaLabel(nodes: 8, failed: false, at: now), "8 个节点 · 2 天前更新 · 每 24 小时")
+    XCTAssertEqual(source.metaLabel(nodes: 8, failed: true, at: now), "8 个节点 · 更新失败 · 每 24 小时")
+  }
 }

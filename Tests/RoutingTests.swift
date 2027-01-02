@@ -55,9 +55,27 @@ final class RoutingTests: XCTestCase {
     _ = try render(.nodes, file: "nodes")
     model.delay = [:]
     _ = try render(.edit, file: "edit")
+    model.draft = source
+    model.draft.address = ""
+    _ = try render(.edit, file: "edit-existing")
+    model.draft = Source()
     _ = try render(.settings, file: "settings")
     _ = try render(.settings, file: "settings-light", light: true)
+    model.routes.sharing = false
+    let originalEnhanced = model.enhanced
+    model.enhanced = false
+    let standard = try render(.settings, file: "settings-standard")
+    model.enhanced = true
+    XCTAssertEqual(try render(.settings, file: "settings-enhanced"), standard)
+    model.enhanced = originalEnhanced
+    model.routes.sharing = true
     _ = try render(.sources, file: "sources")
+    _ = try render(.sources, file: "sources-light", light: true)
+    model.sources.append(Source(name: "第二份订阅", data: source.data))
+    _ = try render(.sources, file: "sources-refresh-all")
+    model.sources = []
+    _ = try render(.sources, file: "sources-empty")
+    model.sources = [source]
     let saved = UserDefaults.standard.data(forKey: "selectedRoute")
     defer { UserDefaults.standard.set(saved, forKey: "selectedRoute") }
     model.selection = "美国凤凰城-hy2"
@@ -176,100 +194,6 @@ final class RoutingTests: XCTestCase {
     XCTAssertTrue(routes.policy(other.id.uuidString).contains("RULE-SET,geoip-cn,DIRECT"))
     routes.routing = .global
     XCTAssertEqual(routes.policy("Auto"), ["MATCH,Route"])
-  }
-
-  func testVerge() async throws {
-    guard ProcessInfo.processInfo.environment["TERN_VERIFY_VERGE"] == "1" else {
-      throw XCTSkip("Opt-in local Clash Verge smoke test")
-    }
-    let source = try Source.fromVerge()
-    let routes = try Routes([source])
-    XCTAssertFalse(source.unsupported == true)
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: dir, withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let core = Core(directory: dir)
-    do {
-      let fixed = ProcessInfo.processInfo.environment["TERN_VERIFY_NODE"]
-      let selection: String
-      if let fixed {
-        guard let index = Int(fixed), let names = routes.lists["Auto"], names.indices.contains(index)
-        else { throw Failure("验证节点序号超出范围") }
-        selection = names[index]
-      } else {
-        selection = "Auto"
-      }
-      let port = try await core.start(routes, selection: selection, purpose: .probe)
-      if fixed == nil {
-        let delays = try await core.delays("Auto")
-        print(
-          "Tern verification port=\(port) nodes=\(routes.proxies.count) rules=\(routes.policy("Auto").count) responding=\(delays.count)"
-        )
-        for kind in Set(routes.proxies.compactMap { $0["type"] as? String }) {
-          let nodes = routes.proxies.filter { $0["type"] as? String == kind }
-          print(kind, nodes.filter { delays[$0["name"] as! String] != nil }.count, "/", nodes.count)
-        }
-        var health = RouteHealth()
-        guard let verified = try await health.review(core: core, routes: routes, group: selection, port: port)
-        else { throw Failure("没有通过检测的节点") }
-        try await core.activateVerified(verified, fallback: selection)
-        let current = try await core.snapshot()
-        XCTAssertTrue(current.actual == verified)
-        let latency = try await core.currentDelay()
-        XCTAssertGreaterThan(latency, 0)
-        print("Current delay: \(latency) ms")
-      }
-      func status(_ scheme: String, _ url: String) throws -> Int {
-        let pipe = Pipe()
-        let curl = Process()
-        curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        curl.standardOutput = pipe
-        curl.arguments = [
-          "-q", "-s", "--noproxy", "", "-x", "\(scheme)://127.0.0.1:\(port)",
-          "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}", url,
-        ]
-        try curl.run()
-        curl.waitUntilExit()
-        let code =
-          Int(String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)) ?? 0
-        print(scheme, url, code)
-        return curl.terminationStatus == 0 ? code : 0
-      }
-      func verifySelection() async throws {
-        let state = try await core.snapshot()
-        // Do not print private node names in test failure output.
-        XCTAssertTrue(state.actual == selection)
-      }
-      if fixed != nil {
-        try await verifySelection()
-        for _ in 0..<2 {
-          for (scheme, url) in [
-            ("http", "https://github.com"), ("socks5h", "https://github.com/robots.txt"),
-            ("http", "https://raw.githubusercontent.com/github/gitignore/main/Swift.gitignore"),
-          ] {
-            XCTAssertEqual(try status(scheme, url), 200)
-          }
-        }
-        try await verifySelection()
-      } else {
-        for (scheme, url) in [
-          ("http", "https://www.baidu.com"), ("socks5h", Routes.probe),
-          ("http", "https://github.com"),
-        ] {
-          XCTAssertTrue((200..<400).contains(try status(scheme, url)))
-        }
-        let chat = try status("http", "https://chatgpt.com")
-        XCTAssertEqual(chat, 200)
-        print("ChatGPT HTTP response", chat)
-      }
-      await core.stop()
-      XCTAssertTrue(mixedPortAvailable(Int32(port)))
-    } catch {
-      await core.stop()
-      throw error
-    }
   }
 
   func testSharing() async throws {

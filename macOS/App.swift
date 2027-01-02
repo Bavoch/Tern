@@ -35,12 +35,28 @@ import SwiftUI
   private lazy var popup: NSPopover = {
     let popup = NSPopover()
     popup.behavior = .transient
-    let host = NSHostingController(rootView: Panel(m: model) { [weak popup] in popup?.performClose(nil) })
+    let host = NSHostingController(rootView: AnyView(Panel(m: model) { [weak popup] in popup?.performClose(nil) }))
     host.sizingOptions = [.preferredContentSize]
     popup.contentViewController = host
     return popup
   }()
   private let model = Model()
+  #if DEBUG
+  private var livePanel: Task<Void, Never>?
+  private func startLivePanel() {
+    livePanel = Task { [weak self] in
+      await PanelCompiler.watch { factory in
+        guard let self else { return }
+        while self.model.screen == .edit || !self.model.busy.isEmpty {
+          do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+        let popup = self.popup
+        guard let host = popup.contentViewController as? NSHostingController<AnyView> else { return }
+        host.rootView = factory.make(self.model) { [weak popup] in popup?.performClose(nil) }
+      }
+    }
+  }
+  #endif
   private var signals = [DispatchSourceSignal]()
   static func main() throws {
     umask(0o077)
@@ -72,24 +88,35 @@ import SwiftUI
     for sig in [SIGTERM, SIGINT] {
       signal(sig, SIG_IGN)
       let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-      source.setEventHandler { NSApp.terminate(nil) }
+      source.setEventHandler {
+        // AppKit runs a nested loop for terminateLater. Release the main dispatch queue
+        // first so the disconnect task can return to the main actor.
+        RunLoop.main.perform { NSApp.terminate(nil) }
+      }
       source.resume()
       signals.append(source)
     }
-    // Development reloads must not touch Keychain or the network in the background.
-    guard bundled else { return }
     let args = CommandLine.arguments
-    let importing = args.contains("--import-verge")
+    #if DEBUG
+    if args.contains("--live-ui") { startLivePanel() }
+    #endif
+    guard bundled else { return }
     let connecting = args.contains("--connect")
-    guard importing || connecting else { beginMonitoring(); return }
+    guard connecting else { beginMonitoring(); return }
     monitoring = true
     Task {
-      let result = await model.startup(importing: importing, connecting: connecting, waitForPort: connecting && args.contains("--wait-for-7890"))
+      let result = await model.startup(connecting: connecting, waitForPort: args.contains("--wait-for-7890"))
       FileHandle.standardOutput.write(Data((result + "\n").utf8))
-      if !connecting || !model.online { NSApp.terminate(nil); return }
+      if !model.online { NSApp.terminate(nil); return }
       await model.monitor()
     }
   }
+  #if DEBUG
+  func applicationWillTerminate(_ notification: Notification) {
+    livePanel?.cancel()
+    PanelCompiler.cleanUp()
+  }
+  #endif
   private var monitoring = false
   private func beginMonitoring() {
     model.loadSources()

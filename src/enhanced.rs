@@ -39,7 +39,7 @@ impl Drop for Service {
         }
     }
 }
-struct Handle(HANDLE);
+pub(super) struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe {
@@ -345,6 +345,41 @@ unsafe extern "system" fn service_main(count: u32, args: *mut *mut u16) {
         if ok { 0 } else { ERROR_SERVICE_SPECIFIC_ERROR },
     );
 }
+pub(super) unsafe fn isolated_core(
+    executable: PathBuf,
+    dir: &std::path::Path,
+    config: &str,
+) -> Option<(Handle, Child)> {
+    let job = Handle(CreateJobObjectW(null(), null()));
+    let mut info = zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if SetInformationJobObject(
+        job.0,
+        JobObjectExtendedLimitInformation,
+        &info as *const _ as _,
+        size_of_val(&info) as _,
+    ) == 0
+    {
+        return None;
+    }
+    let mut child = Command::new(executable)
+        .current_dir(dir)
+        .arg("-d")
+        .arg(dir)
+        .args(["-f", "-"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0 {
+        let _ = child.kill();
+        return None;
+    }
+    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
+    Some((job, child))
+}
 unsafe fn run_bridge(
     ui: String,
     core: String,
@@ -375,38 +410,7 @@ unsafe fn run_bridge(
         return None;
     }
     let dir = folder().ok()?;
-    let job = Handle(CreateJobObjectW(null(), null()));
-    let mut info = zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if SetInformationJobObject(
-        job.0,
-        JobObjectExtendedLimitInformation,
-        &info as *const _ as _,
-        size_of_val(&info) as _,
-    ) == 0
-    {
-        return None;
-    }
-    let mut child = Command::new(dir.join("mihomo.exe"))
-        .current_dir(&dir)
-        .arg("-d")
-        .arg(&dir)
-        .args(["-f", "-"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0 {
-        let _ = child.kill();
-        return None;
-    }
-    child
-        .stdin
-        .take()?
-        .write_all(bridge(port).to_string().as_bytes())
-        .ok()?;
+    let (job, mut child) = isolated_core(dir.join("mihomo.exe"), &dir, &bridge(port).to_string())?;
     let mut notify = Some(ready);
     let deadline = std::time::Instant::now() + Duration::from_secs(12);
     let mut ticks = 0u64;
@@ -521,6 +525,9 @@ unsafe fn start(s: &Service, pid: u32) -> Result<()> {
     if s.state() != Some(SERVICE_STOPPED) || !port_listener(pid, port) {
         return Err(FAILED);
     }
+    #[cfg(debug_assertions)]
+    let ui = wide(&crate::dev_host::owner().to_string());
+    #[cfg(not(debug_assertions))]
     let ui = wide(&std::process::id().to_string());
     let child = wide(&pid.to_string());
     let selected = wide(&port.to_string());
